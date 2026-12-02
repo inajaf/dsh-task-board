@@ -25,9 +25,10 @@ Coding agents are good at editing; they are less reliable at remembering what "d
 - **Projects and tasks** — group work by DeepSeek Harness workspace, or keep it in Inbox. Search, filter, priorities and due dates stay in one place.
 - **Workflow modes** — `quick`, `standard` and `deep` each give the task chat a different, bounded playbook.
 - **Lanes** — `general`, `backend`, `frontend`, `docs`, `security`, `data` and `infra`; a create without a lane is auto-triaged.
-- **Details** — a separate field up to 2,000 characters, so the title can stay short and the chat still gets the real context.
+- **Details with voice input** — a separate field up to 2,000 characters, with a microphone that uses the installed DSH Voice input plugin; the transcript is inserted into the editable field.
 - **Work log** — a compact, append-only record of decisions and next actions. The newest entries travel into the next task brief; the full log stays on the task.
 - **AI audits** — scope audit, PM backlog review and production-release readiness. Each calls the model only when you ask.
+- **Voice-dictated details** — the Details field has a microphone for DSH speech-to-text; recognition preferences and provider preparation live in the existing Voice input plugin. If voice input is disabled or not ready, the microphone stays disabled and says why.
 - **Review and guard gates** — before done, the task chat must get an independent `record_verdict` and a lane `record_guard` when those gates are enabled.
 - **Verification record** — automated, manual or visual results with a note; the completion summary captures what changed and what remains risky.
 - **Worktrees** — a task chat for a Git project runs in its own worktree and `task/<id>` branch instead of touching your checkout.
@@ -59,7 +60,7 @@ The index installs the same public npm package in one click. **Discover → Task
 ### From the release tarball
 
 ```sh
-dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.0.3/inajaf-dsh-task-board-1.0.3.tgz
+dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.1.0/inajaf-dsh-task-board-1.1.0.tgz
 ```
 
 Use your profile name in place of `desktop` if needed. The tarball is the exact npm-packaged
@@ -132,6 +133,7 @@ The **AI backlog** panel controls how many proposed ideas are kept for a project
 
 - DeepSeek Harness `>= 0.2.2-rc.5` and a Web/Desktop profile.
 - Git is required only for the worktree feature; a plain directory project still works.
+- Voice-dictated Details uses the installed **Voice input** plugin and its configured speech provider; enable and prepare it in **Plugins**. Without it, the microphone is visible but disabled with the reason. Browser microphone permission is required.
 - The Agent Teams setting requires the Agent Teams capability in the profile.
 - Review and guard gates use the task board records; they do not run an external CI service.
 - Merge readiness is advisory. The plugin never merges, pushes or force-pushes.

@@ -320,7 +320,7 @@ window.__ModuleLoader__.load({
       helpSec4Title: 'Definition of Done',
       helpSec4Body: 'Add up to 10 checks; done refuses while any item is still open.',
       helpSec5Title: 'Chat from a task',
-      helpSec5Body: 'Start chat links a session and sends the brief; continue reuses a warmed chat. Context keeps details; the brief decides the app check after implementation; the work log keeps decisions.',
+      helpSec5Body: 'Start chat sends the brief; continue reuses a warmed chat. Context keeps details; the brief decides the app check after implementation; the work log keeps decisions. Details supports voice input.',
       helpSec6Title: 'GitHub',
       helpSec6Body: 'With github.com and gh authenticated each task gets an issue assigned to your gh user; PR/CI chips; issue close/reopen syncs the task; assign PRs too; auto-issues toggle in the header.',
       helpSec7Title: 'Planning',
@@ -500,6 +500,18 @@ window.__ModuleLoader__.load({
       detailsEdit: 'Edit details',
       detailsSaving: 'Saving…',
       detailsFailed: 'Could not save the details',
+      voiceHint: 'Dictate the details',
+      voiceStarting: 'Requesting microphone…',
+      voiceRecording: 'Recording… click the microphone to stop',
+      voiceTranscribing: 'Transcribing…',
+      voiceStop: 'Stop recording and transcribe',
+      voiceCancel: 'Cancel recording',
+      voicePermission: 'Microphone permission was denied. Allow it in the browser and try again.',
+      voiceUnavailable: 'Voice input is unavailable. Enable the Voice input plugin in Plugins.',
+      voiceNotReady: 'Voice recognition is not ready. Open Plugins → Voice input to prepare it.',
+      voiceEmpty: 'No speech was recognized. Try again.',
+      voiceTooLarge: 'The recording is too long for the voice input limit.',
+      voiceFailed: 'Voice transcription failed. Try again.',
       // P6 keys: a compact per-task work log (decisions and next actions),
       // not a chat transcript.
       workLog: 'Work log',
@@ -689,7 +701,7 @@ window.__ModuleLoader__.load({
       helpSec4Title: 'Критерии готовности',
       helpSec4Body: 'До 10 пунктов; «готово» не сработает, пока хоть один открыт.',
       helpSec5Title: 'Чат из задачи',
-      helpSec5Body: '«В чат» создаёт сессию с брифом; «Продолжить» переиспользует чат. «Контекст» хранит детали; бриф решает, нужна ли проверка приложения после реализации; журнал — решения.',
+      helpSec5Body: '«В чат» отправляет бриф; «Продолжить» переиспользует чат. «Контекст» хранит детали; бриф решает, нужна ли проверка приложения после реализации; журнал — решения. Голосовой ввод — в деталях.',
       helpSec6Title: 'GitHub',
       helpSec6Body: 'При github.com и авторизованном gh задача получает issue, назначенный вашему gh-пользователю; чипы PR/CI; закрытие или переоткрытие синхронизирует; PR назначайте так же; авто-issue в шапке.',
       helpSec7Title: 'Планирование',
@@ -869,6 +881,18 @@ window.__ModuleLoader__.load({
       detailsEdit: 'Изменить детали',
       detailsSaving: 'Сохраняем…',
       detailsFailed: 'Не удалось сохранить детали',
+      voiceHint: 'Надиктовать детали',
+      voiceStarting: 'Запрашиваем микрофон…',
+      voiceRecording: 'Идёт запись… нажмите микрофон, чтобы остановить',
+      voiceTranscribing: 'Распознаём речь…',
+      voiceStop: 'Остановить запись и распознать',
+      voiceCancel: 'Отменить запись',
+      voicePermission: 'Доступ к микрофону запрещён. Разрешите его в браузере и попробуйте снова.',
+      voiceUnavailable: 'Голосовой ввод недоступен. Включите плагин Voice input в Plugins.',
+      voiceNotReady: 'Распознавание речи не готово. Откройте Plugins → Voice input и подготовьте его.',
+      voiceEmpty: 'Речь не распознана. Попробуйте ещё раз.',
+      voiceTooLarge: 'Запись слишком длинная для лимита голосового ввода.',
+      voiceFailed: 'Не удалось распознать речь. Попробуйте ещё раз.',
       // P6 keys: компактный журнал задачи (решения и следующие шаги),
       // а не расшифровка чата.
       workLog: 'Журнал',
@@ -1558,6 +1582,11 @@ window.__ModuleLoader__.load({
           } catch (error) {
             // A transient layout gap must not break the click handler.
           }
+        },
+        // Read lazily: the optional Voice input bundle may mount its Remote
+        // after this source object is created.
+        get speech() {
+          try { return ctx.remote && ctx.remote.speech ? ctx.remote.speech : null; } catch (error) { return null; }
         },
         localeId() {
           try {
@@ -3242,6 +3271,280 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // ---- Voice details ------------------------------------------------------
+    // The Task Board does not ship a transcription service. It uses the
+    // installed DSH Voice input Remote for the catalog and transcription, and
+    // only owns the browser microphone capture and the WAV encoding around it.
+    function encodeVoiceWave(samples) {
+      const bytes = new Uint8Array(44 + samples.length * 2);
+      const view = new DataView(bytes.buffer);
+      const text = (at, value) => { for (let i = 0; i < value.length; i += 1) bytes[at + i] = value.charCodeAt(i); };
+      text(0, 'RIFF'); view.setUint32(4, bytes.length - 8, true); text(8, 'WAVE'); text(12, 'fmt ');
+      view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+      view.setUint32(24, 16000, true); view.setUint32(28, 32000, true);
+      view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, 'data');
+      view.setUint32(40, samples.length * 2, true);
+      for (let i = 0; i < samples.length; i += 1) {
+        const value = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(44 + i * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+      }
+      return bytes;
+    }
+
+    function voiceAudioBase64(bytes) {
+      let text = '';
+      for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+      return btoa(text);
+    }
+
+    class VoiceRecorder {
+      constructor() {
+        this.stream = null;
+        this.recorder = null;
+        this.context = null;
+        this.chunks = [];
+        this.disposal = null;
+      }
+
+      async start() {
+        const media = typeof navigator === 'object' ? navigator.mediaDevices : null;
+        if (!media || typeof media.getUserMedia !== 'function' || typeof MediaRecorder === 'undefined') {
+          throw new Error('voiceUnavailable');
+        }
+        try {
+          this.stream = await media.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true },
+            video: false,
+          });
+        } catch (error) {
+          if (error && error.name === 'NotAllowedError') throw new Error('voicePermission');
+          if (error && (error.name === 'NotFoundError' || error.name === 'OverconstrainedError')) throw new Error('voiceUnavailable');
+          throw new Error('voiceFailed');
+        }
+        try {
+          this.recorder = new MediaRecorder(this.stream);
+          this.recorder.ondataavailable = (event) => {
+            if (event.data && event.data.size > 0) this.chunks.push(event.data);
+          };
+          this.recorder.start();
+        } catch (error) {
+          await this.dispose();
+          throw new Error('voiceUnavailable');
+        }
+      }
+
+      async stop(maxDurationSeconds) {
+        const recorder = this.recorder;
+        if (!recorder || recorder.state !== 'recording') {
+          await this.dispose();
+          throw new Error('voiceFailed');
+        }
+        try {
+          await new Promise((resolve, reject) => {
+            recorder.onstop = () => resolve();
+            recorder.onerror = () => reject(new Error('voiceFailed'));
+            recorder.stop();
+          });
+          if (this.stream) this.stream.getTracks().forEach((track) => track.stop());
+          const blob = new Blob(this.chunks, { type: recorder.mimeType });
+          if (blob.size === 0) throw new Error('voiceEmpty');
+          const AudioCtor = globalThis.AudioContext || globalThis.webkitAudioContext;
+          if (!AudioCtor) throw new Error('voiceUnavailable');
+          this.context = new AudioCtor();
+          const decoded = await this.context.decodeAudioData(await blob.arrayBuffer());
+          const seconds = Math.max(1, Math.min(decoded.duration, maxDurationSeconds || 120));
+          const offline = new OfflineAudioContext(1, Math.max(1, Math.floor(seconds * 16000)), 16000);
+          const source = offline.createBufferSource();
+          source.buffer = decoded;
+          source.connect(offline.destination);
+          source.start();
+          const rendered = await offline.startRendering();
+          return encodeVoiceWave(rendered.getChannelData(0));
+        } finally {
+          await this.dispose();
+        }
+      }
+
+      dispose() {
+        if (this.disposal === null) {
+          this.disposal = (async () => {
+            if (this.recorder && this.recorder.state === 'recording') {
+              try { this.recorder.stop(); } catch (error) { /* already stopped */ }
+            }
+            if (this.stream) this.stream.getTracks().forEach((track) => track.stop());
+            this.stream = null;
+            this.chunks = [];
+            if (this.context) {
+              try { await this.context.close(); } catch (error) { /* context already closed */ }
+              this.context = null;
+            }
+          })();
+        }
+        return this.disposal;
+      }
+    }
+
+    function voiceResultValue(result) {
+      if (result && result.ok === true && Object.prototype.hasOwnProperty.call(result, 'value')) return result.value;
+      if (result && result.ok === false) {
+        const failure = result.error || {};
+        throw new Error(failure.message || failure.code || 'voiceFailed');
+      }
+      return result;
+    }
+
+    function VoiceDetailsButton(props) {
+      const { t, speech, disabled, onText } = props;
+      const [phase, setPhase] = React.useState('idle');
+      const [message, setMessage] = React.useState('');
+      const recorderRef = React.useRef(null);
+      const abortRef = React.useRef(null);
+      const timerRef = React.useRef(null);
+      const aliveRef = React.useRef(true);
+
+      const clearTimer = () => {
+        if (timerRef.current !== null) {
+          clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
+      };
+      const release = () => {
+        clearTimer();
+        if (abortRef.current) {
+          abortRef.current.abort();
+          abortRef.current = null;
+        }
+        if (recorderRef.current) {
+          const recorder = recorderRef.current;
+          recorderRef.current = null;
+          void recorder.dispose();
+        }
+      };
+      React.useEffect(() => () => {
+        aliveRef.current = false;
+        release();
+      }, []);
+
+      const fail = (error) => {
+        if (!aliveRef.current) return;
+        release();
+        setPhase('error');
+        const key = error && typeof error.message === 'string' && error.message.indexOf('voice') === 0
+          ? error.message
+          : 'voiceFailed';
+        setMessage(t(key) || t('voiceFailed'));
+      };
+
+      const stop = async () => {
+        const recorder = recorderRef.current;
+        if (!recorder || phase !== 'recording') return;
+        clearTimer();
+        if (aliveRef.current) {
+          setPhase('transcribing');
+          setMessage(t('voiceTranscribing'));
+        }
+        try {
+          const catalog = voiceResultValue(await speech.catalog());
+          const maxBytes = Number.isFinite(catalog.maxAudioBytes) ? catalog.maxAudioBytes : 4 * 1024 * 1024;
+          const bytes = await recorder.stop(catalog.maxDurationSeconds);
+          if (bytes.length > maxBytes) throw new Error('voiceTooLarge');
+          abortRef.current = new AbortController();
+          const result = await speech.transcribe({
+            audioBase64: voiceAudioBase64(bytes),
+            providerId: catalog.selection.providerId,
+            language: catalog.selection.language,
+          }, abortRef.current.signal);
+          const transcript = voiceResultValue(result);
+          const text = transcript && typeof transcript.text === 'string' ? transcript.text.trim() : '';
+          if (text === '') throw new Error('voiceEmpty');
+          if (!aliveRef.current) return;
+          onText(text);
+          setPhase('idle');
+          setMessage('');
+        } catch (error) {
+          fail(error);
+        } finally {
+          recorderRef.current = null;
+          if (abortRef.current) abortRef.current = null;
+        }
+      };
+
+      const start = async () => {
+        if (!speech || disabled || phase === 'requesting' || phase === 'recording' || phase === 'transcribing') return;
+        setPhase('requesting');
+        setMessage(t('voiceStarting'));
+        try {
+          const catalog = voiceResultValue(await speech.catalog());
+          const providers = Array.isArray(catalog.providers) ? catalog.providers : [];
+          const provider = providers.find((item) => item && item.id === catalog.selection.providerId);
+          if (!provider) throw new Error('voiceUnavailable');
+          const preparation = provider.preparation && provider.preparation.phase;
+          if (preparation !== 'ready' && preparation !== 'standby' && preparation !== 'waking') {
+            throw new Error('voiceNotReady');
+          }
+          const recorder = new VoiceRecorder();
+          recorderRef.current = recorder;
+          await recorder.start();
+          if (!aliveRef.current) { release(); return; }
+          setPhase('recording');
+          setMessage(t('voiceRecording'));
+          const limit = Number.isFinite(catalog.maxDurationSeconds) ? catalog.maxDurationSeconds : 120;
+          timerRef.current = setTimeout(() => { void stop(); }, limit * 1000);
+        } catch (error) {
+          fail(error);
+        }
+      };
+
+      const cancel = () => {
+        release();
+        if (aliveRef.current) { setPhase('idle'); setMessage(''); }
+      };
+
+      if (!speech) {
+        return h('button', {
+          type: 'button',
+          className: 'tb-mic-btn',
+          disabled: true,
+          title: t('voiceUnavailable'),
+          'aria-label': t('voiceUnavailable'),
+        }, h(IconMicrophone, { size: 16 }));
+      }
+
+      const busy = phase === 'requesting' || phase === 'transcribing';
+      const buttonTitle = phase === 'recording' ? t('voiceStop') : phase === 'idle' ? t('voiceHint') : t('voiceCancel');
+      return h('div', { className: 'tb-voice-wrap' }, [
+        h('button', {
+          key: 'mic',
+          type: 'button',
+          className: phase === 'recording' ? 'tb-mic-btn tb-mic-active' : 'tb-mic-btn',
+          'data-voice-phase': phase,
+          disabled: disabled || busy,
+          title: buttonTitle,
+          'aria-label': buttonTitle,
+          onClick: phase === 'recording' ? () => { void stop(); } : phase === 'idle' ? () => { void start(); } : cancel,
+        }, phase === 'requesting' || phase === 'transcribing' ? h(Spinner) : h(IconMicrophone, { size: 16 })),
+        message !== '' ? h('span', {
+          key: 'status',
+          className: 'tb-voice-status',
+          role: 'status',
+          'aria-live': 'polite',
+        }, message) : null,
+      ]);
+    }
+
+    function IconMicrophone(props) {
+      return h(SvgIcon, { size: props.size },
+        h('path', {
+          d: 'M12 3.5a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0v-5a3 3 0 0 0-3-3Z',
+          stroke: 'currentColor', strokeWidth: 1.6, fill: 'none', strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M6.5 11.5v.5a5.5 5.5 0 0 0 11 0v-.5M12 17.5v3M9 20.5h6',
+          stroke: 'currentColor', strokeWidth: 1.6, fill: 'none', strokeLinecap: 'round',
+        }),
+      );
+    }
+
     // ---- Sub-components -----------------------------------------------------
     function ProjectRail(props) {
       const { t, projects, counts, selected, onSelect, scopeHint } = props;
@@ -3280,7 +3583,7 @@ window.__ModuleLoader__.load({
     function AddTaskForm(props) {
       const {
         t, projects, value, onValue, project, onProject, workflow, onWorkflow, lane, onLane,
-        mergeGroup, onMergeGroup, details, onDetails, onSubmit, disabled, inputRef,
+        mergeGroup, onMergeGroup, details, onDetails, onSubmit, disabled, inputRef, speech,
       } = props;
       const options = [{ id: INBOX_ID, title: t('inbox') }];
       for (const item of projects) {
@@ -3303,19 +3606,32 @@ window.__ModuleLoader__.load({
         // CLIENT-DESCRIPTION-EDITOR: the title is too short for the scope, so
         // the add form takes an optional multiline details field directly under
         // it. It spans its own row and never blocks adding a task.
-        h('textarea', {
-          key: 'details',
-          name: 'addDescription',
-          className: 'tb-input tb-details-input',
-          rows: 2,
-          maxLength: DESCRIPTION_MAX,
-          value: details,
-          placeholder: t('detailsPlaceholder'),
-          'aria-label': t('details'),
-          title: t('detailsPlaceholder'),
-          disabled,
-          onChange: (event) => onDetails(event.target.value),
-        }),
+        h('div', { key: 'details-row', className: 'tb-details-row' }, [
+          h('textarea', {
+            key: 'details',
+            name: 'addDescription',
+            className: 'tb-input tb-details-input',
+            rows: 2,
+            maxLength: DESCRIPTION_MAX,
+            value: details,
+            placeholder: t('detailsPlaceholder'),
+            'aria-label': t('details'),
+            title: t('detailsPlaceholder'),
+            disabled,
+            onChange: (event) => onDetails(event.target.value),
+          }),
+          h(VoiceDetailsButton, {
+            key: 'voice',
+            t,
+            speech,
+            disabled,
+            onText: (text) => {
+              const current = details.trim();
+              const next = current === '' ? text : current + ' ' + text;
+              onDetails(next.slice(0, DESCRIPTION_MAX));
+            },
+          }),
+        ]),
         h('select', {
           key: 'project',
           className: 'tb-select',
@@ -6866,6 +7182,18 @@ window.__ModuleLoader__.load({
 .tb-input::placeholder{color:var(--dsw-alias-label-secondary)}
 .tb-input:focus-visible{outline:none;border-color:var(--dsw-alias-brand-primary)}
 .tb-details-input{flex:1 1 100%;min-height:42px;max-height:108px;resize:vertical;line-height:1.4}
+
+.tb-details-row{display:flex;flex:1 1 100%;align-items:flex-start;gap:6px;min-width:0}
+.tb-details-row .tb-details-input{flex:1 1 auto;min-width:0;max-height:108px}
+.tb-voice-wrap{display:flex;flex-direction:column;align-items:center;gap:3px;flex:none;max-width:180px}
+.tb-mic-btn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;box-sizing:border-box;padding:0;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);cursor:pointer}
+.tb-mic-btn:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}
+.tb-mic-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.tb-mic-btn:disabled{opacity:.55;cursor:default}
+.tb-mic-btn.tb-mic-active{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary);animation:tb-mic-pulse 1.2s ease-in-out infinite}
+.tb-voice-status{font-size:10px;line-height:1.25;text-align:center;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+@keyframes tb-mic-pulse{0%,100%{opacity:1}50%{opacity:.55}}
+@media (prefers-reduced-motion:reduce){.tb-mic-btn.tb-mic-active{animation:none}}
 .tb-select{flex:none;max-width:190px;font:inherit;font-size:13px;padding:7px 8px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);cursor:pointer}
 .tb-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .tb-workflow-select{max-width:132px}
@@ -7325,7 +7653,7 @@ a.tb-merge-pr:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);out
 
     // ---- Registration -------------------------------------------------------
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'remote'],
       apply(ctx) {
         ctx.effect(
           () => ctx.locale.register(NS, { en, zh, ru }),
