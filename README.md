@@ -43,7 +43,7 @@ The repository publishes a small index for the **Discover** tab. Enable the expe
 **Custom plugin indexes** bundle, open **Plugins → Discover → Add index source**, and use:
 
 ```text
-https://cdn.jsdelivr.net/gh/inajaf/dsh-task-board@2b795aa58cf88f58ecc912b1ec3fa3cbf6ef95bf/marketplace/index.json
+https://cdn.jsdelivr.net/gh/inajaf/dsh-task-board@f3bbd64cf3f706e8b672495dad81a10798cc2ac1/marketplace/index.json
 ```
 
 The index points at a pinned Git commit and installs the same public package without an npm
