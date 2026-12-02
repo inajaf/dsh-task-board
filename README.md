@@ -68,7 +68,7 @@ artifact attached to the release.
 ### From npm
 
 ```sh
-dsh plugin --profile desktop add dsh-task-board
+dsh plugin --profile desktop add @inajaf/dsh-task-board
 ```
 
 In the desktop app you can also open **Plugins**, choose **Add plugin**, and enter
