@@ -42,7 +42,7 @@ Coding agents are good at editing; they are less reliable at remembering what "d
 ## Install
 
 The canonical one-command install is `dsh plugin --profile web add @inajaf/dsh-task-board`; the source,
-tarball and Discover paths below avoid the npm account requirement while the npm listing is pending.
+tarball and Discover paths below are equivalent install paths for the same package.
 Use `desktop` instead of `web` only when that is your profile name.
 
 ### From the Discover index
