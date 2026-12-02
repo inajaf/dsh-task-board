@@ -6415,11 +6415,31 @@ window.__ModuleLoader__.load({
       ]);
     }
 
+    // The optional Voice input bundle can mount after this page. Poll the
+    // source's lazy getter briefly so the mic flips from disabled to ready
+    // without a reload; once ready, keep the exact Remote object.
+    function useVoiceAvailable(source) {
+      const [available, setAvailable] = React.useState(false);
+      React.useEffect(() => {
+        let alive = true;
+        const check = () => {
+          let next = false;
+          try { next = !!(source && source.speech); } catch (error) { next = false; }
+          if (alive) setAvailable((current) => current === next ? current : next);
+        };
+        check();
+        const timer = setInterval(check, 500);
+        return () => { alive = false; clearInterval(timer); };
+      }, [source]);
+      return available;
+    }
+
     // ---- Page ---------------------------------------------------------------
     function TaskBoardPage(props) {
       const t = props.t;
       const source = props.source;
       const board = useBoard(source, t);
+      const voiceAvailable = useVoiceAvailable(source);
       const addRef = React.useRef(null);
       const [showHelp, setShowHelp] = React.useState(false);
       // The backlog is one section on this page, not a separate destination.
@@ -6736,6 +6756,7 @@ window.__ModuleLoader__.load({
           h(AddTaskForm, {
             key: 'add',
             t,
+            speech: voiceAvailable ? source.speech : null,
             projects,
             value: board.addTitle,
             onValue: board.setAddTitle,
@@ -7665,13 +7686,14 @@ a.tb-merge-pr:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);out
         // disabled, while the details microphone can use the same DSH Remote
         // as the conversation composer.
         let speech = null;
-        ctx.effect(
-          () => ctx.inject(['remote.speech'], (scope) => {
-            speech = scope.remote.speech || null;
-            return () => { speech = null; };
-          }),
-          'task-board: optional voice remote',
-        );
+        // Match the Voice input plugin's own client injection: `inject` waits
+        // for the nested Remote and owns its cleanup. The board re-renders
+        // once the optional remote appears, so a mic shown before activation
+        // becomes enabled without a page reload.
+        ctx.inject(['remote.speech'], (scope) => {
+          speech = scope.remote.speech || null;
+          return () => { speech = null; };
+        });
         const source = createBoardSource(ctx, () => speech);
 
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
