@@ -45,17 +45,16 @@ The canonical one-command install is `dsh plugin --profile web add @inajaf/dsh-t
 tarball and Discover paths below avoid the npm account requirement while the npm listing is pending.
 Use `desktop` instead of `web` only when that is your profile name.
 
-### From the Discover index (recommended while the npm listing is pending)
+### From the Discover index
 
 The repository publishes a small index for the **Discover** tab. Enable the experimental
 **Custom plugin indexes** bundle, open **Plugins → Discover → Add index source**, and use:
 
 ```text
-https://cdn.jsdelivr.net/gh/inajaf/dsh-task-board@5d113afb1cf0fff7a95bdec07f823d9a5ee0e531/marketplace/index.json
+https://cdn.jsdelivr.net/gh/inajaf/dsh-task-board@6900aab407dbb03e6c2da9719c66b04712d77d8e/marketplace/index.json
 ```
 
-The index points at a pinned Git commit and installs the same public package without an npm
-account. **Discover → Task Board → Install** then restarts the plugin.
+The index installs the same public npm package in one click. **Discover → Task Board → Install** then restarts the plugin.
 
 ### From the release tarball
 
