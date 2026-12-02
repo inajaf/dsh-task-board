@@ -41,7 +41,7 @@ Coding agents are good at editing; they are less reliable at remembering what "d
 
 ## Install
 
-The canonical one-command install is `dsh plugin --profile web add dsh-task-board`; the source,
+The canonical one-command install is `dsh plugin --profile web add @inajaf/dsh-task-board`; the source,
 tarball and Discover paths below avoid the npm account requirement while the npm listing is pending.
 Use `desktop` instead of `web` only when that is your profile name.
 
@@ -60,7 +60,7 @@ account. **Discover → Task Board → Install** then restarts the plugin.
 ### From the release tarball
 
 ```sh
-dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/latest/download/dsh-task-board-1.0.1.tgz
+dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.0.2/inajaf-dsh-task-board-1.0.2.tgz
 ```
 
 Use your profile name in place of `desktop` if needed. The tarball is the exact npm-packaged
@@ -73,7 +73,7 @@ dsh plugin --profile desktop add dsh-task-board
 ```
 
 In the desktop app you can also open **Plugins**, choose **Add plugin**, and enter
-`dsh-task-board`. Restart the app or open a new session after installing.
+`@inajaf/dsh-task-board`. Restart the app or open a new session after installing.
 
 ### From a local checkout
 

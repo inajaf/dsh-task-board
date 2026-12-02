@@ -10,7 +10,7 @@
   },
   "plugins": [
     {
-      "name": "dsh-task-board",
+      "name": "@inajaf/dsh-task-board",
       "title": {
         "en": "Task Board",
         "ru": "Доска задач"
@@ -27,7 +27,7 @@
       },
       "versions": [
         {
-          "version": "1.0.1",
+          "version": "1.0.2",
           "publishTimestamp": 1796212780,
           "source": {
             "type": "git",
