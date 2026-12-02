@@ -28,8 +28,8 @@ const index = JSON.parse(readFileSync(root + 'marketplace/index.json', 'utf8'))
 const plugin = index.plugins?.[0]
 if (!plugin || index.format !== 1) fail('marketplace/index.json is malformed')
 if (plugin.name !== pkg.name) fail('index name does not match package name')
-if (!plugin.versions?.some(v => v.version === pkg.version && v.source?.type === 'npm')) {
-  fail('index has no npm source for the package version')
+if (!plugin.versions?.some(v => v.version === pkg.version && (v.source?.type === 'npm' || v.source?.type === 'git'))) {
+  fail('index has no npm or git source for the package version')
 }
 const forbidden = [
   '/Users/eldar/',
