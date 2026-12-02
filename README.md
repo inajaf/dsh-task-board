@@ -6,7 +6,7 @@ A project-aware task board in the DeepSeek Harness sidebar. It keeps the work vi
 
 > The screenshots use a fictional sample workspace. No personal projects or task data are included.
 
-> **Listing authorization:** This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
 
 **Category:** Workflow & Automation. **Compatible with:** DeepSeek Harness `>= 0.2.2-rc.5` (Web/Desktop profile); the Computer Use check follows the host's permissions. **License:** MIT.
 
