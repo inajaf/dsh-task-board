@@ -111,6 +111,20 @@ The **AI backlog** panel controls how many proposed ideas are kept for a project
 - Merge readiness is advisory. The plugin never merges, pushes or force-pushes.
 - No remote sync or multi-user server. Each profile has its own local board.
 
+## Discover index
+
+The repository ships a small plugin index for the **Discover** tab. Enable the
+experimental **Custom plugin indexes** bundle, open **Plugins → Discover → Add index source**,
+and use:
+
+```
+https://cdn.jsdelivr.net/gh/inajaf/dsh-task-board@main/marketplace/index.json
+```
+
+The index points at the Git commit above, so it installs the same public package without a
+separate registry account. If you prefer npm, install `dsh-task-board` after the package is
+published there.
+
 ## Development
 
 ```sh
