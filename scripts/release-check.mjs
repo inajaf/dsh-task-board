@@ -51,5 +51,28 @@ if (scan !== '') fail(`personal/internal references found:\n${scan}`)
 for (const file of ['docs/task-board.png', 'docs/task-context.png', 'docs/task-metrics.png']) {
   if (statSync(root + file).size > 5 * 1024 * 1024) fail(`${file} exceeds the detail image limit`)
 }
+
+const secretPatterns = [
+  'sk-[A-Za-z0-9_-]{20,}',
+  'gh[pousr]_[A-Za-z0-9]{20,}',
+  'npm_[A-Za-z0-9]{20,}',
+  'AIza[0-9A-Za-z_-]{20,}',
+  'xox[baprs]-[0-9A-Za-z-]{10,}',
+  '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----',
+  'DEEPSEEK_API_KEY',
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+]
+let secretScan = ''
+try {
+  secretScan = execFileSync('rg', ['-l', ...secretPatterns.flatMap(pattern => ['-e', pattern]), '--glob', '!docs/*.png', '--glob', '!scripts/release-check.mjs', '.'], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 4 * 1024 * 1024,
+  }).trim()
+} catch (error) {
+  if (error.status !== 1) throw error
+}
+if (secretScan !== '') fail(`credential-like content found:\n${secretScan}`)
+
 console.log(`release preflight ok: ${pkg.name}@${pkg.version}`)
 console.log('next: node host/selftest.mjs && npm pack --dry-run')
