@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Task board",
+    "description": "A left-sidebar task board across projects with AI scope audits, independent review gates, work logs and a post-implementation app check.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "name": "dsh-task-board",
+  "version": "1.0.0",
+  "description": "A task board for DeepSeek Harness: projects, AI scope audits, review gates, work logs and a post-implementation app check.",
+  "license": "MIT",
+  "author": "Eldar Najafov",
+  "homepage": "https://github.com/inajaf/dsh-task-board#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/inajaf/dsh-task-board.git"
+  },
+  "bugs": {
+    "url": "https://github.com/inajaf/dsh-task-board/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "task-board",
+    "agent-workflow",
+    "code-review"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5",
+    "node": ">=20"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "host/*.js",
+    "host/selftest.mjs",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node host/selftest.mjs",
+    "check": "node host/selftest.mjs",
+    "pack:check": "npm pack --dry-run"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

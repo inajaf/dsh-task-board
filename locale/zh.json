@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "任务看板",
+    "description": "左侧栏的跨项目任务看板：AI 审查范围、独立审查门禁、工作日志，以及实现后的应用检查。",
+    "detail": "docs/DETAIL.md"
+  }
+}
