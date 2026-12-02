@@ -6,6 +6,10 @@ A project-aware task board in the DeepSeek Harness sidebar. It keeps the work vi
 
 > The screenshots use a fictional sample workspace. No personal projects or task data are included.
 
+> **Listing authorization:** This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+
+**Category:** Workflow & Automation. **Compatible with:** DeepSeek Harness `>= 0.2.2-rc.5` (Web/Desktop profile); the Computer Use check follows the host's permissions. **License:** MIT.
+
 ## Why it exists
 
 Coding agents are good at editing; they are less reliable at remembering what "done" means, what was already tried, and whether the change was verified on the real surface. Task Board puts that operating contract next to the work:
@@ -36,6 +40,10 @@ Coding agents are good at editing; they are less reliable at remembering what "d
 ![Metrics and automation switches](docs/task-metrics.png)
 
 ## Install
+
+The canonical one-command install is `dsh plugin --profile web add dsh-task-board`; the source,
+tarball and Discover paths below avoid the npm account requirement while the npm listing is pending.
+Use `desktop` instead of `web` only when that is your profile name.
 
 ### From the Discover index (recommended while the npm listing is pending)
 
