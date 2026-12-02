@@ -37,13 +37,35 @@ Coding agents are good at editing; they are less reliable at remembering what "d
 
 ## Install
 
+### From the Discover index (recommended while the npm listing is pending)
+
+The repository publishes a small index for the **Discover** tab. Enable the experimental
+**Custom plugin indexes** bundle, open **Plugins → Discover → Add index source**, and use:
+
+```text
+https://cdn.jsdelivr.net/gh/inajaf/dsh-task-board@main/marketplace/index.json
+```
+
+The index points at a pinned Git commit and installs the same public package without an npm
+account. **Discover → Task Board → Install** then restarts the plugin.
+
+### From the release tarball
+
+```sh
+dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.0.0/dsh-task-board-1.0.0.tgz
+```
+
+Use your profile name in place of `desktop` if needed. The tarball is the exact npm-packaged
+artifact attached to the release.
+
 ### From npm
 
 ```sh
 dsh plugin --profile desktop add dsh-task-board
 ```
 
-Use your profile name in place of `desktop` if needed. In the desktop app you can also open **Plugins**, choose **Add plugin**, and enter `dsh-task-board`. Restart the app or open a new session after installing.
+In the desktop app you can also open **Plugins**, choose **Add plugin**, and enter
+`dsh-task-board`. Restart the app or open a new session after installing.
 
 ### From a local checkout
 
@@ -52,11 +74,8 @@ git clone https://github.com/inajaf/dsh-task-board.git
 dsh plugin --profile desktop add ./dsh-task-board
 ```
 
-The package declares `dsh.bundle.patch`, so the plugin manager can install and enable it as a bundle. It is a Host + Web client plugin; no separate build step is required.
-
-### From the plugin index (optional)
-
-The repository publishes a small index for the **Discover** tab. Enable the experimental **Custom plugin indexes** bundle, choose **Add index source**, and add the URL from the repository release notes or GitHub Pages site. A local install is simpler and does not require Discover.
+The package declares `dsh.bundle.patch`, so the plugin manager can install and enable it as a
+bundle. It is a Host + Web client plugin; no separate build step is required.
 
 ## Use
 
@@ -110,20 +129,6 @@ The **AI backlog** panel controls how many proposed ideas are kept for a project
 - Review and guard gates use the task board records; they do not run an external CI service.
 - Merge readiness is advisory. The plugin never merges, pushes or force-pushes.
 - No remote sync or multi-user server. Each profile has its own local board.
-
-## Discover index
-
-The repository ships a small plugin index for the **Discover** tab. Enable the
-experimental **Custom plugin indexes** bundle, open **Plugins → Discover → Add index source**,
-and use:
-
-```
-https://cdn.jsdelivr.net/gh/inajaf/dsh-task-board@main/marketplace/index.json
-```
-
-The index points at the Git commit above, so it installs the same public package without a
-separate registry account. If you prefer npm, install `dsh-task-board` after the package is
-published there.
 
 ## Development
 
