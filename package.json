@@ -46,7 +46,8 @@
   "scripts": {
     "test": "node host/selftest.mjs",
     "check": "node host/selftest.mjs",
-    "pack:check": "npm pack --dry-run"
+    "pack:check": "npm pack --dry-run",
+    "release:check": "node scripts/release-check.mjs"
   },
   "publishConfig": {
     "access": "public"
