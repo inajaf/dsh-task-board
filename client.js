@@ -1461,7 +1461,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---- Client transport (DESIGN.md §3.2 / §5.2) ---------------------------
-    function createBoardSource(ctx) {
+    function createBoardSource(ctx, getSpeech = () => null) {
       function failureResult(result) {
         const failure = (result && result.error) || {};
         const error = new Error(failure.message || 'Request failed');
@@ -1586,7 +1586,7 @@ window.__ModuleLoader__.load({
         // Read lazily: the optional Voice input bundle may mount its Remote
         // after this source object is created.
         get speech() {
-          try { return ctx.remote && ctx.remote.speech ? ctx.remote.speech : null; } catch (error) { return null; }
+          try { return getSpeech(); } catch (error) { return null; }
         },
         localeId() {
           try {
@@ -7660,7 +7660,19 @@ a.tb-merge-pr:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);out
           'task-board: locale dictionaries',
         );
         const t = ctx.locale.bind(NS);
-        const source = createBoardSource(ctx);
+        // The Voice input client owns a nested `remote.speech` service. Inject
+        // it optionally so the Task Board keeps working when that plugin is
+        // disabled, while the details microphone can use the same DSH Remote
+        // as the conversation composer.
+        let speech = null;
+        ctx.effect(
+          () => ctx.inject(['remote.speech'], (scope) => {
+            speech = scope.remote.speech || null;
+            return () => { speech = null; };
+          }),
+          'task-board: optional voice remote',
+        );
+        const source = createBoardSource(ctx, () => speech);
 
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
