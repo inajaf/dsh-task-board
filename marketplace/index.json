@@ -1,11 +1,20 @@
 {
   "format": 1,
-  "title": { "en": "Task Board", "ru": "Доска задач" },
-  "description": { "en": "A project-aware task board for DeepSeek Harness.", "ru": "Доска задач для DeepSeek Harness." },
+  "title": {
+    "en": "Task Board",
+    "ru": "Доска задач"
+  },
+  "description": {
+    "en": "A project-aware task board for DeepSeek Harness.",
+    "ru": "Доска задач для DeepSeek Harness."
+  },
   "plugins": [
     {
       "name": "dsh-task-board",
-      "title": { "en": "Task Board", "ru": "Доска задач" },
+      "title": {
+        "en": "Task Board",
+        "ru": "Доска задач"
+      },
       "description": {
         "en": "Projects, AI scope audits, review gates, work logs and a post-implementation app check for DeepSeek Harness.",
         "ru": "Проекты, ИИ-аудит, независимые проверки, журнал работы и проверка приложения после реализации."
@@ -13,17 +22,21 @@
       "icon": "icons/icon.svg",
       "author": "Eldar Najafov",
       "homepage": "https://github.com/inajaf/dsh-task-board#readme",
-      "repository": { "url": "https://github.com/inajaf/dsh-task-board" },
+      "repository": {
+        "url": "https://github.com/inajaf/dsh-task-board"
+      },
       "versions": [
         {
           "version": "1.0.0",
-          "publishTimestamp": 1796212639,
+          "publishTimestamp": 1796212703,
           "source": {
             "type": "git",
             "url": "https://github.com/inajaf/dsh-task-board",
-            "commit": "77ef8e5ba601b3d02aaf61f119d71e28d052fc43"
+            "commit": "2b795aa58cf88f58ecc912b1ec3fa3cbf6ef95bf"
           },
-          "engines": { "dsh": ">=0.2.2-rc.5" }
+          "engines": {
+            "dsh": ">=0.2.2-rc.5"
+          }
         }
       ]
     }
