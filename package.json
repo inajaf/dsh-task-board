@@ -1,6 +1,6 @@
 {
   "name": "@inajaf/dsh-task-board",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "A task board for DeepSeek Harness: projects, AI scope audits, review gates, work logs and a post-implementation app check.",
   "license": "MIT",
   "author": "Eldar Najafov",

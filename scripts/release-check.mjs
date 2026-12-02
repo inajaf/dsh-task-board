@@ -20,6 +20,8 @@ if (pkg.dsh?.bundle?.patch !== './cordis.patch.yml') fail('dsh.bundle.patch is m
 if (pkg.engines?.dsh !== '>=0.2.2-rc.5') fail('engines.dsh is missing or stale')
 const patch = readFileSync(root + 'cordis.patch.yml', 'utf8')
 if (!patch.includes(pkg.name)) fail('cordis.patch.yml does not name the package')
+const clientHead = readFileSync(root + 'client.js', 'utf8').slice(0, 240)
+if (!clientHead.includes(pkg.name)) fail('client.js loader id does not match the package name')
 const meta = JSON.parse(readFileSync(root + 'locale/en.json', 'utf8')).meta
 if (!meta?.title || !meta?.description || !meta?.detail) fail('locale/en.json meta is incomplete')
 const index = JSON.parse(readFileSync(root + 'marketplace/index.json', 'utf8'))

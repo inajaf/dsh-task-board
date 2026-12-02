@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/task-board',
+  id: '@inajaf/dsh-task-board',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
