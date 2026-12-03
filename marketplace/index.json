@@ -28,11 +28,9 @@
       "versions": [
         {
           "version": "1.2.1",
-          "publishTimestamp": 1796314502,
+          "publishTimestamp": 1796314689,
           "source": {
-            "type": "git",
-            "url": "https://github.com/inajaf/dsh-task-board",
-            "commit": "aa4b480dbc37ceac4194dbdc97e8950775e73365"
+            "type": "npm"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.5"
