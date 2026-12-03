@@ -23,7 +23,7 @@ export const MAX_BRIEF_LOG_TEXT = 90;
 export const MAX_BRIEF_LOG_BY = 30;
 export const MAX_BRIEF_WORK_LOG = 900;
 /**
- * A task description can be up to 2000 characters, which is a whole prompt of
+ * A task description can be up to 12000 characters, which is a whole prompt of
  * its own; the brief carries one clamped line so the protocol below it keeps
  * its budget.
  */

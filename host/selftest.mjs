@@ -5905,6 +5905,9 @@ test('state: description is trimmed, bounded, cleared and exposed', () => {
     () => createTask(board, { title: 'Long', description: 'd'.repeat(MAX_DESCRIPTION + 1) }),
     error => error.code === 'invalid_description',
   );
+  // The cap is much larger than the old 2000: a 6000-character description round-trips.
+  const roomy = createTask(board, { title: 'Roomy', description: 'c'.repeat(6000) }, { id: 'roomy', now: ISO });
+  assert.equal(roomy.description.length, 6000, 'a 6000-character description is accepted');
 
   const before = board.revision;
   updateTask(board, 'described', { description: '  Updated context  ' }, { now: LATER });
@@ -5969,7 +5972,7 @@ test('description: prompt asks for Russian plain text and carries bounded task e
     pullRequests: [{ number: 12, title: 'Implement retry fix', ci: 'success', isDraft: true }],
   });
   assert.match(prompt.system, /Russian/u);
-  assert.match(prompt.system, /2-4 short sentences/u);
+  assert.match(prompt.system, /3-8 sentences/u);
   const user = prompt.user;
   for (const expected of [
     'Fix login retry',
@@ -5992,7 +5995,7 @@ test('description: prompt asks for Russian plain text and carries bounded task e
     assert.ok(user.includes(expected), `the prompt carries ${expected}`);
   }
   assert.match(user, /Answer in Russian/u);
-  assert.match(user, /2 to 4 short sentences/u);
+  assert.match(user, /3 to 8 sentences/u);
   assert.match(user, /plain text/u);
   assert.match(user, /What the task is about/u);
   assert.match(user, /What "done" means/u);
@@ -6010,6 +6013,9 @@ test('description: prompt asks for Russian plain text and carries bounded task e
   assert.match(injected.user, /\{ \{evil\}/u);
   const big = buildDescriptionPrompt({ task: { title: 'Big', notes: 'n'.repeat(20000) } });
   assert.ok(big.user.length <= MAX_DESCRIPTION_PROMPT);
+  // The description prompt now carries a much larger slice of the task notes.
+  const richer = buildDescriptionPrompt({ task: { title: 'Rich', notes: 'n'.repeat(5000) } });
+  assert.ok(richer.user.includes('n'.repeat(5000)), 'the prompt carries 5000 characters of notes');
 
   // Missing or malformed input still builds a usable Russian prompt.
   const empty = buildDescriptionPrompt();
@@ -6257,7 +6263,7 @@ test('tool: description is a create/update field and generate_description is cal
   assert.match(rendered, /Короткое описание задачи\./u);
 
   // A long generated description is stored in full but only previewed to the model.
-  const longLlm = makeLlm({ reply: 'Длинное описание. '.repeat(150) });
+  const longLlm = makeLlm({ reply: 'Длинное описание. '.repeat(1000) });
   const longBoard = makeBoard({ store: memoryStore(), llm: longLlm.llm, model: selection() });
   const longTask = (await longBoard.handleRpc('createTask', { title: 'Long description' })).task;
   const longResult = await longBoard.handleRpc('generateDescription', { id: longTask.id });
@@ -6271,6 +6277,7 @@ test('tool: description is a create/update field and generate_description is cal
   assert.equal(tool.parameters.properties.description.type, 'string');
   assert.equal(tool.parameters.properties.description.maxLength, MAX_DESCRIPTION);
   assert.match(tool.parameters.properties.description.description, /empty string clears/u);
+  assert.match(TASK_BOARD_DESCRIPTION, new RegExp('at most ' + MAX_DESCRIPTION + ' characters'), 'the tool docs carry the real cap');
   assert.ok(TASK_BOARD_TOOL_ACTIONS.includes('generate_description'));
   assert.match(TASK_BOARD_DESCRIPTION, /`description`/u);
   assert.match(TASK_BOARD_DESCRIPTION, /generate_description/u);

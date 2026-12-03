@@ -1,5 +1,5 @@
 /**
- * Task description: a short context paragraph generated on demand in the UI language (English or Russian).
+ * Task description: the context paragraph generated on demand in the UI language (English or Russian).
  *
  * Pure string work only. `host/board.js` performs the model call and the
  * persistence, `host/state.js` re-validates and stores the field. Kept free of
@@ -11,13 +11,13 @@
  * user would trust it.
  */
 
-export const MAX_DESCRIPTION = 2000;
+export const MAX_DESCRIPTION = 12000;
 /** The whole user prompt is clamped again so a caller cannot blow the budget. */
-export const MAX_DESCRIPTION_PROMPT = 9000;
+export const MAX_DESCRIPTION_PROMPT = 24000;
 
 const DESCRIPTION_SYSTEM_PROMPTS = {
-  ru: "You are the user's task assistant inside DeepSeek Harness, writing the short description that explains one task on their board. The user reads Russian. Answer in Russian, in plain text, as 2-4 short sentences: what the task is about, why it matters, and what 'done' looks like or what the next action is. Use only the supplied facts; say plainly when the data is missing; never repeat the task title as the whole answer. No markdown, no headings, no lists, no filler.",
-  en: "You are the user's task assistant inside DeepSeek Harness, writing the short description that explains one task on their board. Answer in English, in plain text, as 2-4 short sentences: what the task is about, why it matters, and what 'done' looks like or what the next action is. Use only the supplied facts; say plainly when the data is missing; never repeat the task title as the whole answer. No markdown, no headings, no lists, no filler.",
+  ru: "You are the user's task assistant inside DeepSeek Harness, writing the description that explains one task on their board. The user reads Russian. Answer in Russian, in plain text, as 3-8 sentences in one continuous passage (up to about 1500 characters): what the task is about, why it matters, what 'done' looks like, and the next action. Use only the supplied facts; say plainly when the data is missing; never repeat the task title as the whole answer. No markdown, no headings, no lists, no filler.",
+  en: "You are the user's task assistant inside DeepSeek Harness, writing the description that explains one task on their board. Answer in English, in plain text, as 3-8 sentences in one continuous passage (up to about 1500 characters): what the task is about, why it matters, what 'done' looks like, and the next action. Use only the supplied facts; say plainly when the data is missing; never repeat the task title as the whole answer. No markdown, no headings, no lists, no filler.",
 };
 /** Backwards-compatible Russian prompt for callers that do not pass a language. */
 export const DESCRIPTION_SYSTEM_PROMPT = DESCRIPTION_SYSTEM_PROMPTS.ru;
@@ -26,7 +26,7 @@ const MAX_PROMPT_TITLE = 200;
 const MAX_PROMPT_ID = 120;
 const MAX_PROMPT_PROJECT = 200;
 const MAX_PROMPT_PATH = 300;
-const MAX_PROMPT_NOTES = 1200;
+const MAX_PROMPT_NOTES = 6000;
 const MAX_PROMPT_DOD_ITEM = 200;
 const MAX_PROMPT_TEST_NOTE = 300;
 const MAX_PROMPT_VERDICT_NOTE = 400;
@@ -198,7 +198,7 @@ export function buildDescriptionPrompt(input = {}) {
     lines.push(
       '',
       'Answer in English, plain text only — no markdown, no headings, no bullet characters, no JSON.',
-      'Write 2 to 4 short sentences, in this order:',
+      'Write 3 to 8 sentences as one continuous plain-text passage (up to about 1500 characters), in this order:',
       '1. What the task is about and the concrete change it makes.',
       '2. Why it matters to the person using the product.',
       '3. What "done" means here, and the next action while the task is still open.',
@@ -207,13 +207,13 @@ export function buildDescriptionPrompt(input = {}) {
       '- Use only the facts in this prompt. Never invent a file, a command, a link, a person, a date or a result.',
       '- If an important fact is missing (empty notes, no verification, no pull request), say so plainly instead of guessing.',
       '- Do not address the reader directly, do not mention that you are an AI, and do not add closing filler.',
-      `- Keep the answer under ${MAX_DESCRIPTION} characters.`,
+      `- Aim for about 1500 characters; never exceed ${MAX_DESCRIPTION}.`,
     );
   } else {
     lines.push(
       '',
       'Answer in Russian (по-русски), plain text only — no markdown, no headings, no bullet characters, no JSON.',
-      'Write 2 to 4 short sentences, in this order:',
+      'Write 3 to 8 sentences as one continuous plain-text passage (up to about 1500 characters), in this order:',
       '1. What the task is about and the concrete change it makes.',
       '2. Why it matters to the person using the product.',
       '3. What "done" means here, and the next action while the task is still open.',
@@ -222,7 +222,7 @@ export function buildDescriptionPrompt(input = {}) {
       '- Use only the facts in this prompt. Never invent a file, a command, a link, a person, a date or a result.',
       '- If an important fact is missing (empty notes, no verification, no pull request), say so plainly in Russian instead of guessing.',
       '- Do not address the reader directly, do not mention that you are an AI, and do not add closing filler.',
-      `- Keep the answer under ${MAX_DESCRIPTION} characters.`,
+      `- Aim for about 1500 characters; never exceed ${MAX_DESCRIPTION}.`,
     );
   }
 

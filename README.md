@@ -25,8 +25,8 @@ Coding agents are good at editing; they are less reliable at remembering what "d
 - **Projects and tasks** — group work by DeepSeek Harness workspace, or keep it in Inbox. Search, filter, priorities and due dates stay in one place.
 - **Workflow modes** — `quick`, `standard` and `deep` each give the task chat a different, bounded playbook.
 - **Lanes** — `general`, `backend`, `frontend`, `docs`, `security`, `data` and `infra`; a create without a lane is auto-triaged.
-- **Details with voice input** — a separate field up to 2,000 characters, with a microphone that uses the installed DSH Voice input plugin; the transcript is inserted into the editable field.
-- **Files and model at creation** — attach images and other files to a new task; Start chat delivers them with the brief (images as model-visible content, other files as durable read-only copies). An optional model and reasoning effort apply to the first task chat. The selection is the same Host selection the composer uses, so it also becomes the default for new chats; Continue keeps the warmed session as it is.
+- **Details with voice input** — a separate field up to 12,000 characters, with a microphone that uses the installed DSH Voice input plugin; the transcript is inserted into the editable field.
+- **Files and model at creation** — attach images and other files to a new task; Start chat delivers them with the brief (images as model-visible content, other files as durable read-only copies). Model and Effort sit side by side in the Add form; Effort stays disabled until you pick a model with effort levels. The optional choice applies to the first task chat. The selection is the same Host selection the composer uses, so it also becomes the default for new chats; Continue keeps the warmed session as it is.
 - **Work log** — a compact, append-only record of decisions and next actions. The newest entries travel into the next task brief; the full log stays on the task.
 - **AI audits** — scope audit, PM backlog review and production-release readiness. Each calls the model only when you ask.
 - **Voice-dictated details** — the Details field has a microphone for DSH speech-to-text; recognition preferences and provider preparation live in the existing Voice input plugin. If voice input is disabled or not ready, the microphone stays disabled and says why.
@@ -61,7 +61,7 @@ The index installs the same public npm package in one click. **Discover → Task
 ### From the release tarball
 
 ```sh
-dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.3.0/inajaf-dsh-task-board-1.3.0.tgz
+dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.4.0/inajaf-dsh-task-board-1.4.0.tgz
 ```
 
 Use your profile name in place of `desktop` if needed. The tarball is the exact npm-packaged
