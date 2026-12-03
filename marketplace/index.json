@@ -27,12 +27,12 @@
       },
       "versions": [
         {
-          "version": "1.2.0",
-          "publishTimestamp": 1796312995,
+          "version": "1.2.1",
+          "publishTimestamp": 1796314502,
           "source": {
             "type": "git",
             "url": "https://github.com/inajaf/dsh-task-board",
-            "commit": "e3e3c12a0d3da3fdd0d3c03e237f54212c620b09"
+            "commit": "aa4b480dbc37ceac4194dbdc97e8950775e73365"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.5"
