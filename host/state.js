@@ -142,6 +142,15 @@ const TASK_BRANCH_PATTERN = /^[A-Za-z0-9._/-]+$/u;
 /** P4.2: an optional short label shared by tasks that are merged together. */
 export const MAX_MERGE_GROUP = 60;
 
+/** Task-creation extras: files the first task chat receives and the model it runs on. */
+export const MAX_TASK_ATTACHMENTS = 20;
+export const MAX_ATTACHMENT_ID = 200;
+export const MAX_ATTACHMENT_NAME = 200;
+export const MAX_MODEL_PROVIDER = 120;
+export const MAX_MODEL_NAME = 200;
+export const MAX_MODEL_EFFORT = 80;
+export const IMAGE_MEDIA_TYPES = Object.freeze(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
 /**
  * Append-only work log for a task chat. Ordering is newest LAST (chronological
  * append order): a reader scans it top-down as the work progressed, and a write
@@ -688,6 +697,121 @@ function validateMergeGroup(value) {
 }
 
 /**
+ * Normalize one stored model selection: a provider plus model id, with an
+ * optional adapter-owned reasoning effort. A malformed row reads as "no
+ * selection", so a hand-edited state file cannot pin a chat to garbage.
+ */
+export function normalizeModelSelection(raw) {
+  if (!isRecord(raw)) return null;
+  const provider = typeof raw.provider === 'string' ? raw.provider.trim() : '';
+  const model = typeof raw.model === 'string' ? raw.model.trim() : '';
+  if (provider === '' || model === ''
+    || provider.length > MAX_MODEL_PROVIDER || model.length > MAX_MODEL_NAME) {
+    return null;
+  }
+  const effort = typeof raw.reasoningEffort === 'string' ? raw.reasoningEffort.trim() : '';
+  return {
+    provider,
+    model,
+    ...(effort === '' || effort.length > MAX_MODEL_EFFORT ? {} : { reasoningEffort: effort }),
+  };
+}
+
+/** Validate one model-selection write; null/absent clears it. */
+export function validateModelSelection(value) {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value)) {
+    throw new BoardError('invalid_model_selection', 'modelSelection must be an object or null');
+  }
+  const provider = typeof value.provider === 'string' ? value.provider.trim() : '';
+  if (provider === '' || provider.length > MAX_MODEL_PROVIDER) {
+    throw new BoardError('invalid_model_selection', `modelSelection.provider must be 1-${MAX_MODEL_PROVIDER} characters`);
+  }
+  const model = typeof value.model === 'string' ? value.model.trim() : '';
+  if (model === '' || model.length > MAX_MODEL_NAME) {
+    throw new BoardError('invalid_model_selection', `modelSelection.model must be 1-${MAX_MODEL_NAME} characters`);
+  }
+  const rawEffort = value.reasoningEffort;
+  if (rawEffort !== undefined && rawEffort !== null && typeof rawEffort !== 'string') {
+    throw new BoardError('invalid_model_selection', 'modelSelection.reasoningEffort must be a string when provided');
+  }
+  const effort = typeof rawEffort === 'string' ? rawEffort.trim() : '';
+  if (effort !== '' && effort.length > MAX_MODEL_EFFORT) {
+    throw new BoardError('invalid_model_selection', `modelSelection.reasoningEffort must be at most ${MAX_MODEL_EFFORT} characters`);
+  }
+  return { provider, model, ...(effort === '' ? {} : { reasoningEffort: effort }) };
+}
+
+/** The public shape of a stored model selection (already sanitized by normalize). */
+export function publicModelSelection(raw) {
+  return normalizeModelSelection(raw);
+}
+
+/** Normalize one attachment reference; null when the row is unusable. */
+function normalizeAttachment(entry) {
+  if (!isRecord(entry)) return null;
+  const kind = entry.kind === 'image' ? 'image' : entry.kind === 'file' ? 'file' : null;
+  if (kind === null) return null;
+  const attachmentId = typeof entry.attachmentId === 'string' ? entry.attachmentId.trim() : '';
+  if (attachmentId === '' || attachmentId.length > MAX_ATTACHMENT_ID) return null;
+  if (!Number.isInteger(entry.bytes) || entry.bytes < 0) return null;
+  const name = typeof entry.name === 'string' && entry.name.trim() !== ''
+    ? clampText(entry.name.trim(), MAX_ATTACHMENT_NAME)
+    : null;
+  if (kind === 'file') {
+    if (name === null) return null;
+    return { kind, attachmentId, name, bytes: entry.bytes };
+  }
+  if (!IMAGE_MEDIA_TYPES.includes(entry.mediaType)) return null;
+  if (!Number.isInteger(entry.width) || entry.width <= 0
+    || !Number.isInteger(entry.height) || entry.height <= 0) {
+    return null;
+  }
+  return {
+    kind,
+    attachmentId,
+    mediaType: entry.mediaType,
+    ...(name === null ? {} : { name }),
+    bytes: entry.bytes,
+    width: entry.width,
+    height: entry.height,
+  };
+}
+
+/** Normalize a stored attachment list: drop malformed rows and cap the list. */
+export function normalizeAttachments(raw) {
+  if (!Array.isArray(raw)) return [];
+  const attachments = [];
+  for (const entry of raw) {
+    if (attachments.length >= MAX_TASK_ATTACHMENTS) break;
+    const attachment = normalizeAttachment(entry);
+    if (attachment !== null) attachments.push(attachment);
+  }
+  return attachments;
+}
+
+/**
+ * Validate the attachment references echoed by the Add form. Strict on writes:
+ * a malformed reference is a caller bug, not something to drop silently.
+ */
+export function validateAttachments(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new BoardError('invalid_attachments', 'attachments must be an array');
+  }
+  if (value.length > MAX_TASK_ATTACHMENTS) {
+    throw new BoardError('invalid_attachments', `A task can have at most ${MAX_TASK_ATTACHMENTS} attachments`);
+  }
+  return value.map((entry, index) => {
+    const attachment = normalizeAttachment(entry);
+    if (attachment === null) {
+      throw new BoardError('invalid_attachments', `Attachment ${index + 1} is malformed`);
+    }
+    return attachment;
+  });
+}
+
+/**
  * Normalize a stored Definition-of-Done checklist: drop malformed rows and
  * empty text, cap the list, and keep every id unique. Ids are restored from the
  * file so a checkbox toggled by id survives a restart.
@@ -989,6 +1113,8 @@ function normalizeTask(raw) {
       : null,
     ...isolationFields,
     mergeGroup: normalizeMergeGroup(raw.mergeGroup),
+    modelSelection: normalizeModelSelection(raw.modelSelection),
+    attachments: normalizeAttachments(raw.attachments),
     lastTest: normalizeTest(raw.lastTest),
     verdict: publicVerdict(raw.verdict),
     guard: publicGuard(raw.guard),
@@ -1173,6 +1299,8 @@ export function createTask(state, input, options = {}) {
     branch: null,
     isolation: null,
     mergeGroup: validateMergeGroup(input?.mergeGroup),
+    modelSelection: validateModelSelection(input?.modelSelection),
+    attachments: validateAttachments(input?.attachments),
     lastTest: null,
     verdict: null,
     guard: null,
@@ -2055,6 +2183,8 @@ export function buildSnapshot(state, workspaces, extras = {}) {
       branch: typeof task.branch === 'string' && task.branch !== '' ? task.branch : null,
       isolation: ISOLATIONS.includes(task.isolation) ? task.isolation : null,
       mergeGroup: normalizeMergeGroup(task.mergeGroup),
+      modelSelection: publicModelSelection(task.modelSelection),
+      attachments: normalizeAttachments(task.attachments),
       lastTest: isRecord(task.lastTest) ? { ...task.lastTest } : null,
       verdict: publicVerdict(task.verdict),
       guard: publicGuard(task.guard),

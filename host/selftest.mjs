@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
 
 import {
@@ -74,6 +75,7 @@ import {
   MAX_OVERRIDE_REASON,
   MAX_SESSION_CONTEXT,
   MAX_SESSION_ID,
+  MAX_TASK_ATTACHMENTS,
   MAX_TEST_NOTE,
   MAX_VERDICT_BY,
   MAX_VERDICT_NOTE,
@@ -98,6 +100,8 @@ import {
   createTask,
   deleteTask,
   linkTaskSession,
+  normalizeAttachments,
+  normalizeModelSelection,
   normalizeSettings,
   normalizeState,
   publicGuard,
@@ -113,6 +117,7 @@ import {
   updateTask,
 } from './state.js';
 import { TASK_BOARD_DESCRIPTION, TASK_BOARD_TOOL_ACTIONS, createTaskBoardTool, renderToolResult } from './tool.js';
+import { createAttachmentUpload } from './upload.js';
 import {
   DEFAULT_WORKTREE_ROOT,
   WorktreeError,
@@ -257,6 +262,8 @@ function makeBoard({
   llm = null,
   model = null,
   sessionController = null,
+  attachments = null,
+  fileUploads = null,
   github = null,
   now = null,
   onSessionLinked = null,
@@ -279,6 +286,8 @@ function makeBoard({
     llm,
     agentDefaultModel: model,
     sessionController,
+    attachments,
+    fileUploads,
     agentTeams,
     github: github ?? makeGithub({ available: false }),
     now: now ?? (() => ISO),
@@ -301,6 +310,56 @@ function makeChatController({ sessionId = 'session-new' } = {}) {
     async prompt(request) {
       calls.prompt.push(request);
       return { accepted: true };
+    },
+  };
+}
+
+/** A fake durable attachment store that records every call. */
+function makeAttachments({ imageData = new Uint8Array([1, 2, 3]), failImage = null } = {}) {
+  const calls = { saveImage: [], saveFileStream: [], readImage: [], readFileStream: [] };
+  return {
+    calls,
+    async saveImage(input) {
+      calls.saveImage.push(input);
+      if (failImage !== null) throw failImage;
+      return {
+        attachmentId: 'sha256:image-1',
+        mediaType: input.mediaType,
+        bytes: input.data.length,
+        width: 10,
+        height: 10,
+        ...(input.name === undefined ? {} : { name: input.name }),
+      };
+    },
+    async saveFileStream(input) {
+      const chunks = [];
+      for await (const chunk of input.data) chunks.push(Buffer.from(chunk));
+      const data = Buffer.concat(chunks);
+      calls.saveFileStream.push({ name: input.name, data });
+      return { attachmentId: 'sha256:file-1', name: input.name, bytes: data.length };
+    },
+    async readImage(ref) {
+      calls.readImage.push(ref);
+      return { ref, data: imageData };
+    },
+    readFileStream(ref) {
+      calls.readFileStream.push(ref);
+      return (async function* bytes() { yield new Uint8Array([65, 66, 67]); })();
+    },
+  };
+}
+
+/** A fake Session-owned file receipt service. */
+function makeFileUploads({ receiptId = 'receipt-1' } = {}) {
+  const calls = [];
+  return {
+    calls,
+    async uploadStream(input) {
+      const chunks = [];
+      for await (const chunk of input.data) chunks.push(Buffer.from(chunk));
+      const data = Buffer.concat(chunks);
+      calls.push({ sessionId: input.sessionId, name: input.name, data });
+      return { receiptId, file: { attachmentId: 'sha256:file-1', name: input.name, bytes: data.length } };
     },
   };
 }
@@ -897,7 +956,7 @@ test('state: backlog groups near-duplicate suggestions and reconciles tasks', ()
 
 test('analysis: release review carries health, PRs and the release rubric', () => {
   const prompt = buildAnalysisPrompt({
-    projectTitle: 'Demo project',
+    projectTitle: 'Sample program',
     projectPath: '/tmp/book',
     mode: 'release',
     tasks: [{
@@ -1513,8 +1572,8 @@ test('brief: a long Details block still leaves the full protocol tail intact', (
   };
   const brief = buildTaskBrief({
     task,
-    project: { title: 'Demo project', path: '/tmp/Demo project' },
-    worktree: { path: '/tmp/Demo project', branch: 'task/long' },
+    project: { title: 'Sample program', path: '/tmp/Sample program' },
+    worktree: { path: '/tmp/Sample program', branch: 'task/long' },
     state: createEmptyState(),
   });
   assert.ok(brief.length <= MAX_BRIEF, `brief length ${brief.length} exceeds ${MAX_BRIEF}`);
@@ -1604,8 +1663,8 @@ test('brief: every task carries the bounded read-only review gate', () => {
 // ---------------------------------------------------------------------------
 
 test('github: parses ssh and https remotes and rejects other hosts', () => {
-  assert.equal(parseGithubSlug('git@github.com:octocat/demo.git'), 'octocat/demo');
-  assert.equal(parseGithubSlug('git@github.com:octocat/demo'), 'octocat/demo');
+  assert.equal(parseGithubSlug('git@github.com:example/sample-repo.git'), 'example/sample-repo');
+  assert.equal(parseGithubSlug('git@github.com:example/sample-repo'), 'example/sample-repo');
   assert.equal(parseGithubSlug('ssh://git@github.com/o/r.git'), 'o/r');
   assert.equal(parseGithubSlug('git://github.com/o/r'), 'o/r');
   assert.equal(parseGithubSlug('https://github.com/o/r.git'), 'o/r');
@@ -1688,7 +1747,7 @@ test('github: createIssue parses the URL and reports short error codes', async (
     runGit: async () => '',
     run: async args => {
       calls.push(args);
-      if (args[0] === 'api') return 'octocat\n';
+      if (args[0] === 'api') return 'inajaf\n';
       return 'Creating issue...\nhttps://github.com/owner/repo/issues/42\n';
     },
   });
@@ -1698,13 +1757,13 @@ test('github: createIssue parses the URL and reports short error codes', async (
   );
   assert.deepEqual(calls, [
     ['api', 'user', '--jq', '.login'],
-    ['issue', 'create', '--title', 'Ship v2', '--body', 'Body', '--assignee', 'octocat'],
+    ['issue', 'create', '--title', 'Ship v2', '--body', 'Body', '--assignee', 'inajaf'],
   ]);
   // The login lookup is cached for AUTH_TTL_MS: a second issue in the same
   // window reuses it and still carries the assignee.
   await service.createIssue({ projectPath: '/virtual/project', title: 'Second', body: 'Body' });
   assert.equal(calls.filter(args => args[0] === 'api').length, 1);
-  assert.deepEqual(calls.at(-1), ['issue', 'create', '--title', 'Second', '--body', 'Body', '--assignee', 'octocat']);
+  assert.deepEqual(calls.at(-1), ['issue', 'create', '--title', 'Second', '--body', 'Body', '--assignee', 'inajaf']);
   assert.equal(parseIssueOutput('no url here'), null);
   assert.deepEqual(parseIssueOutput('line\nhttps://github.com/a/b/issues/3\nhttps://github.com/a/b/issues/4'), {
     number: 4,
@@ -2543,6 +2602,267 @@ test('board: startSession creates, links and prompts a task chat (host-owned)', 
   const toolStart = await board.runTool({ action: 'start_chat', id: created.task.id });
   assert.equal(toolStart.action, 'start_chat');
   assert.equal(toolStart.sessionId, 'session-new');
+});
+
+test('board: task model and attachments reach the first prompt', async () => {
+  const calls = { create: [], select: [], prompt: [] };
+  const attachments = makeAttachments();
+  const fileUploads = makeFileUploads();
+  const sessionController = {
+    async create(request) {
+      calls.create.push(request);
+      return { sessionId: 'session-extras' };
+    },
+    async selectModel(request) {
+      calls.select.push(request);
+      return { selected: { provider: request.provider, model: request.model } };
+    },
+    async prompt(request) {
+      calls.prompt.push({ request, selectCount: calls.select.length, stagedCount: fileUploads.calls.length });
+      return { accepted: true };
+    },
+  };
+  const board = makeBoard({ store: memoryStore(), sessionController, attachments, fileUploads });
+
+  const imageRef = await board.saveImageAttachment({
+    data: new Uint8Array([1, 2, 3]),
+    mediaType: 'image/png',
+    name: 'shot.png',
+  });
+  const fileRef = await board.saveFileAttachment({
+    data: (async function* bytes() { yield new Uint8Array([65, 66, 67]); })(),
+    name: 'notes.txt',
+  });
+  assert.deepEqual(imageRef, {
+    kind: 'image',
+    attachmentId: 'sha256:image-1',
+    mediaType: 'image/png',
+    name: 'shot.png',
+    bytes: 3,
+    width: 10,
+    height: 10,
+  });
+  assert.deepEqual(fileRef, { kind: 'file', attachmentId: 'sha256:file-1', name: 'notes.txt', bytes: 3 });
+  await assert.rejects(
+    board.saveImageAttachment({ data: new Uint8Array([1]), mediaType: 'image/svg+xml' }),
+    error => error.code === 'invalid_media_type',
+  );
+
+  const created = await board.handleRpc('createTask', {
+    title: 'Extras chat',
+    modelSelection: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' },
+    attachments: [imageRef, fileRef],
+  });
+  assert.deepEqual(created.task.modelSelection, {
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    reasoningEffort: 'high',
+  });
+  assert.deepEqual(created.task.attachments, [imageRef, fileRef]);
+
+  const started = await board.handleRpc('startSession', { id: created.task.id });
+  assert.deepEqual(started, { sessionId: 'session-extras', linkFailed: false, promptFailed: false });
+  assert.deepEqual(calls.select[0], {
+    sessionId: 'session-extras',
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    reasoningEffort: 'high',
+  });
+  assert.equal(calls.prompt.length, 1);
+  assert.equal(calls.prompt[0].selectCount, 1, 'the model is applied before the prompt');
+  assert.equal(calls.prompt[0].stagedCount, 1, 'the file is staged before the prompt');
+  const prompt = calls.prompt[0].request;
+  assert.equal(prompt.sessionId, 'session-extras');
+  assert.equal(prompt.content.length, 3);
+  assert.equal(prompt.content[0].type, 'text');
+  assert.match(prompt.content[0].text, /Task: Extras chat/u);
+  assert.deepEqual(prompt.content[1], {
+    type: 'image',
+    mediaType: 'image/png',
+    data: 'AQID',
+    name: 'shot.png',
+  });
+  assert.deepEqual(prompt.content[2], { type: 'file', receiptId: 'receipt-1' });
+  assert.equal(fileUploads.calls[0].sessionId, 'session-extras');
+  assert.equal(fileUploads.calls[0].name, 'notes.txt');
+  assert.deepEqual([...fileUploads.calls[0].data], [65, 66, 67]);
+  assert.equal(attachments.calls.readImage[0].attachmentId, 'sha256:image-1');
+
+  // A refused model is a reported flag, not a failed chat.
+  let failedPrompt = null;
+  const failingModel = makeBoard({
+    store: memoryStore(),
+    attachments: makeAttachments(),
+    fileUploads: makeFileUploads(),
+    sessionController: {
+      async create() { return { sessionId: 'session-model-fail' }; },
+      async selectModel() { throw new Error('model unavailable'); },
+      async prompt(request) { failedPrompt = request; return { accepted: true }; },
+    },
+  });
+  const modelTask = await failingModel.handleRpc('createTask', {
+    title: 'Model fails',
+    modelSelection: { provider: 'p', model: 'm' },
+  });
+  const modelOutcome = await failingModel.handleRpc('startSession', { id: modelTask.task.id });
+  assert.equal(modelOutcome.modelFailed, true);
+  assert.equal(modelOutcome.promptFailed, false);
+  assert.match(failedPrompt.content[0].text, /Task: Model fails/u);
+
+  // Missing attachment services are reported too; the brief still goes out.
+  const bare = makeBoard({
+    store: memoryStore(),
+    sessionController: makeChatController({ sessionId: 'session-bare' }),
+  });
+  const bareTask = await bare.handleRpc('createTask', { title: 'No services', attachments: [imageRef] });
+  const bareOutcome = await bare.handleRpc('startSession', { id: bareTask.task.id });
+  assert.equal(bareOutcome.attachmentsFailed, true);
+  assert.equal(bareOutcome.promptFailed, false);
+
+  // A text-only route skips the image instead of letting admission reject the
+  // whole brief; the file still arrives.
+  let textOnlyPrompt = null;
+  const textOnlyBoard = makeBoard({
+    store: memoryStore(),
+    attachments: makeAttachments(),
+    fileUploads: makeFileUploads(),
+    llm: { async resolveModelInfo() { return { inputModalities: ['text'] }; } },
+    sessionController: {
+      async create() { return { sessionId: 'session-text-only' }; },
+      async selectModel() { return { selected: { provider: 'p', model: 'm' } }; },
+      async prompt(request) { textOnlyPrompt = request; return { accepted: true }; },
+    },
+  });
+  const textOnlyTask = await textOnlyBoard.handleRpc('createTask', {
+    title: 'Text only',
+    modelSelection: { provider: 'p', model: 'm' },
+    attachments: [imageRef, fileRef],
+  });
+  const textOnlyOutcome = await textOnlyBoard.handleRpc('startSession', { id: textOnlyTask.task.id });
+  assert.equal(textOnlyOutcome.attachmentsFailed, true);
+  assert.equal(textOnlyOutcome.promptFailed, false);
+  assert.equal(textOnlyPrompt.content.length, 2, 'text plus the file, without the image');
+  assert.deepEqual(textOnlyPrompt.content[1], { type: 'file', receiptId: 'receipt-1' });
+});
+
+test('upload: raw image and file bodies reach the attachment store', async () => {
+  const saved = { images: [], files: [] };
+  const handler = createAttachmentUpload({
+    async saveImage(input) {
+      saved.images.push(input);
+      return {
+        kind: 'image',
+        attachmentId: 'sha256:image-1',
+        mediaType: input.mediaType,
+        bytes: input.data.length,
+        width: 2,
+        height: 2,
+        ...(input.name === undefined ? {} : { name: input.name }),
+      };
+    },
+    async saveFile(input) {
+      const chunks = [];
+      for await (const chunk of input.data) chunks.push(Buffer.from(chunk));
+      const data = Buffer.concat(chunks);
+      saved.files.push({ name: input.name, data });
+      return { kind: 'file', attachmentId: 'sha256:file-1', name: input.name, bytes: data.length };
+    },
+  });
+  const makeResponse = () => ({
+    status: 0,
+    headers: null,
+    body: '',
+    writableEnded: false,
+    destroyed: false,
+    writeHead(status, headers) {
+      this.status = status;
+      this.headers = headers;
+    },
+    end(body) {
+      this.body = body;
+      this.writableEnded = true;
+    },
+    on() {},
+  });
+  const makeRequest = () => {
+    const request = new PassThrough();
+    request.method = 'POST';
+    request.headers = { 'content-type': 'application/octet-stream' };
+    return request;
+  };
+
+  const imageResponse = makeResponse();
+  const imageRequest = makeRequest();
+  const imagePending = handler(
+    imageRequest,
+    imageResponse,
+    new URL('http://task-board.invalid/task-board/uploadAttachment?kind=image&mediaType=image/png&name=shot.png'),
+  );
+  imageRequest.write(Buffer.from([1, 2, 3]));
+  imageRequest.end();
+  await imagePending;
+  assert.equal(imageResponse.status, 200);
+  const imageBody = JSON.parse(imageResponse.body);
+  assert.equal(imageBody.ok, true);
+  assert.deepEqual(imageBody.value.attachment, {
+    kind: 'image',
+    attachmentId: 'sha256:image-1',
+    mediaType: 'image/png',
+    name: 'shot.png',
+    bytes: 3,
+    width: 2,
+    height: 2,
+  });
+  assert.deepEqual([...saved.images[0].data], [1, 2, 3]);
+
+  const fileResponse = makeResponse();
+  const fileRequest = makeRequest();
+  const filePending = handler(
+    fileRequest,
+    fileResponse,
+    new URL('http://task-board.invalid/task-board/uploadAttachment?kind=file&name=notes.txt'),
+  );
+  fileRequest.write(Buffer.from('AB'));
+  fileRequest.write(Buffer.from('C'));
+  fileRequest.end();
+  await filePending;
+  const fileBody = JSON.parse(fileResponse.body);
+  assert.equal(fileBody.ok, true);
+  assert.deepEqual(fileBody.value.attachment, { kind: 'file', attachmentId: 'sha256:file-1', name: 'notes.txt', bytes: 3 });
+  assert.equal(saved.files[0].name, 'notes.txt');
+  assert.equal(saved.files[0].data.toString(), 'ABC');
+
+  const wrongResponse = makeResponse();
+  const wrongRequest = makeRequest();
+  wrongRequest.headers['content-type'] = 'application/json';
+  const wrongPending = handler(
+    wrongRequest,
+    wrongResponse,
+    new URL('http://task-board.invalid/task-board/uploadAttachment?kind=file&name=a'),
+  );
+  wrongRequest.end();
+  await wrongPending;
+  assert.equal(wrongResponse.status, 415);
+
+  // The image ceiling is the attachment service's, not a hardcoded constant.
+  const cappedHandler = createAttachmentUpload({
+    saveImage: async () => { throw new Error('saveImage must not run over the limit'); },
+    saveFile: async () => { throw new Error('unused'); },
+    imageLimitBytes: 2,
+  });
+  const cappedResponse = makeResponse();
+  const cappedRequest = makeRequest();
+  const cappedPending = cappedHandler(
+    cappedRequest,
+    cappedResponse,
+    new URL('http://task-board.invalid/task-board/uploadAttachment?kind=image&mediaType=image/png'),
+  );
+  cappedRequest.write(Buffer.from([1, 2, 3]));
+  cappedRequest.end();
+  await cappedPending;
+  const cappedBody = JSON.parse(cappedResponse.body);
+  assert.equal(cappedBody.ok, false);
+  assert.equal(cappedBody.error.code, 'attachment_too_large');
 });
 
 test('board: sessionsList maps, filters, sorts and caps the runnable sessions', async () => {
@@ -3615,7 +3935,7 @@ test('git: formats branch, commits, merges, pushed branches and the working tree
   const text = formatGitActivity({
     branchStatus: '## feat/x...origin/feat/x [ahead 1]\n',
     commits: 'a2a0ff5 2026-11-06 feat(i18n): languages\naf8f2e1 2026-11-05 fix(ui): sidebar (#178)\n',
-    merges: '36a1580 2026-10-20 Merge pull request #47 from octocat/feat/site\n',
+    merges: '36a1580 2026-10-20 Merge pull request #47 from inajaf/feat/site\n',
     remoteBranches: 'origin/main|2026-11-05|feat(guests): open request (#183)\norigin/feat/x|2026-11-06|feat(i18n): languages\n',
     status: ' M src/main.cjs\n?? new-file.txt\n',
   });
@@ -3668,7 +3988,7 @@ test('git: reader assembles a section from Git command output', async () => {
     if (args[0] === 'rev-parse') return 'true\n';
     // One status call carries the branch line and the change list.
     if (args[0] === 'status') return '## main...origin/main\n M src/main.cjs\n?? new-file.txt\n';
-    if (args[0] === 'log' && args.includes('--merges')) return '36a1580 2026-10-20 Merge pull request #47 from octocat/feat/site\n';
+    if (args[0] === 'log' && args.includes('--merges')) return '36a1580 2026-10-20 Merge pull request #47 from inajaf/feat/site\n';
     if (args[0] === 'log') return 'a2a0ff5 2026-11-06 feat(i18n): languages\n';
     if (args[0] === 'for-each-ref') return 'origin/main|2026-11-05|feat(guests): open request (#183)\n';
     return '';
@@ -7630,6 +7950,92 @@ test('state: task isolation fields default null, move as one triple and clamp on
   assert.equal(byId.workspace.worktree, null, 'a workspace isolation keeps no worktree path');
   assert.equal(byId.workspace.branch, null);
   assert.equal(byId.workspace.isolation, 'workspace');
+});
+
+test('state: model selection and attachments validate, round-trip and drop malformed rows', () => {
+  const fileRef = { kind: 'file', attachmentId: 'sha256:file-1', name: 'notes.txt', bytes: 12 };
+  const imageRef = {
+    kind: 'image',
+    attachmentId: 'sha256:image-1',
+    mediaType: 'image/png',
+    name: 'shot.png',
+    bytes: 34,
+    width: 640,
+    height: 480,
+  };
+  const bareImage = {
+    kind: 'image',
+    attachmentId: 'sha256:image-2',
+    mediaType: 'image/jpeg',
+    bytes: 5,
+    width: 1,
+    height: 1,
+  };
+  assert.deepEqual(normalizeAttachments([fileRef, imageRef, bareImage]), [fileRef, imageRef, bareImage]);
+  assert.deepEqual(normalizeAttachments([
+    null,
+    { ...fileRef, kind: 'link' },
+    { ...fileRef, bytes: -1 },
+    { ...fileRef, name: '' },
+    { ...imageRef, mediaType: 'image/svg+xml' },
+    { ...imageRef, width: 0 },
+  ]), []);
+  assert.deepEqual(
+    normalizeModelSelection({ provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: ' high ' }),
+    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' },
+  );
+  assert.equal(normalizeModelSelection({ provider: '', model: 'x' }), null);
+  assert.deepEqual(
+    normalizeModelSelection({ provider: 'p', model: 'm', reasoningEffort: 3 }),
+    { provider: 'p', model: 'm' },
+    'a non-string effort is dropped',
+  );
+
+  const board = createEmptyState();
+  assert.throws(
+    () => createTask(board, { title: 'Bad attachment', attachments: [{ kind: 'file' }] }),
+    error => error.code === 'invalid_attachments',
+  );
+  assert.throws(
+    () => createTask(board, { title: 'Bad model', modelSelection: { provider: '', model: 'm' } }),
+    error => error.code === 'invalid_model_selection',
+  );
+  assert.throws(
+    () => createTask(board, {
+      title: 'Too many',
+      attachments: Array.from({ length: MAX_TASK_ATTACHMENTS + 1 }, () => fileRef),
+    }),
+    error => error.code === 'invalid_attachments',
+  );
+  const created = createTask(board, {
+    title: 'Stored extras',
+    modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+    attachments: [fileRef, imageRef],
+  });
+  assert.deepEqual(created.modelSelection, { provider: 'deepseek', model: 'deepseek-chat' });
+  assert.deepEqual(created.attachments, [fileRef, imageRef]);
+  const snapshotTask = buildSnapshot(board, []).tasks.find(candidate => candidate.id === created.id);
+  assert.deepEqual(snapshotTask.modelSelection, { provider: 'deepseek', model: 'deepseek-chat' });
+  assert.deepEqual(snapshotTask.attachments, [fileRef, imageRef]);
+
+  const loaded = normalizeState({
+    version: 1,
+    revision: 0,
+    settings: {},
+    tasks: [{
+      id: 'extras',
+      title: 'Extras',
+      modelSelection: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' },
+      attachments: [fileRef, { kind: 'file' }],
+    }],
+    analyses: [],
+  });
+  assert.deepEqual(loaded.tasks[0].modelSelection, {
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    reasoningEffort: 'high',
+  });
+  assert.deepEqual(loaded.tasks[0].attachments, [fileRef], 'a malformed stored row is dropped');
 });
 
 test('brief: a worktree chat names its path and branch inside the brief budget', () => {

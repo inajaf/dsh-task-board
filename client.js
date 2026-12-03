@@ -30,6 +30,14 @@ window.__ModuleLoader__.load({
     const WORKLOG_BY_MAX = 80;
     // P2.11: the picker lists recent sessions, capped like the host response.
     const SESSION_PICKER_MAX = 20;
+    // Task-creation extras: at most twenty attachments per task, and images
+    // follow the local attachment backend's source limit.
+    const ATTACHMENT_MAX = 20;
+    const ATTACHMENT_FILE_MAX_BYTES = 100 * 1024 * 1024;
+    // Only these raster formats become model-visible image content; anything
+    // else is attached as a generic file the agent can read by path.
+    const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+    const NO_MODEL_KEY = '';
     // P1.2: dueAt is a calendar date, never a timestamp.
     const DUE_AT_RE = /^\d{4}-\d{2}-\d{2}$/;
     // P1.3: priority filter values; 'all' is the default.
@@ -306,13 +314,31 @@ window.__ModuleLoader__.load({
       workflowDeep: 'Deep',
       workflowLabel: 'Workflow',
       workflowHint: 'Process depth for the task chat: quick = no subagents, deep = full gate and independent verdict',
+      // Task-creation extras: files and model/effort for the first task chat.
+      attachFiles: 'Attach files',
+      attachHint: 'Attach files to the first chat started from this task',
+      attachRemove: 'Remove attachment',
+      attachChip: 'Files {n}',
+      attachFailed: 'Attachment upload failed',
+      attachTooLarge: 'Image is larger than 20 MB',
+      attachLimit: 'At most {max} attachments per task',
+      modelLabel: 'Model',
+      modelDefault: 'Default model',
+      modelLoading: 'Loading models…',
+      modelUnavailable: 'Models unavailable',
+      modelHint: 'Model for the first chat started from this task; choosing one also sets the DSH default model',
+      effortLabel: 'Effort',
+      effortHint: 'Reasoning effort for the chosen model',
+      effortDefault: 'Default effort',
+      chatModelFailed: 'The chat started, but the chosen model could not be applied',
+      chatAttachFailed: 'The chat started, but some attachments were not sent',
       // P2.8 keys (DESIGN-V3-P2.md §P2.8): in-plugin help and control hints.
       helpButton: 'How to use',
       helpTitle: 'How to use the board',
       helpIntro: 'Everything the board does, in short. Escape closes this panel.',
       helpClose: 'Close help',
       helpSec1Title: 'Quick start',
-      helpSec1Body: 'Create a task, choose a project and workflow, set a due date; Enter adds it. Start chat runs it.',
+      helpSec1Body: 'Create a task, choose a project, workflow, model and files; Enter adds it. Start chat runs it and sends the attachments.',
       helpSec2Title: 'Workflow modes',
       helpSec2Body: 'Quick: small fixes, no subagents. Standard: normal work, one review. Deep: full method, land gate. Git chats run in their own worktree/branch, so parallel tasks never edit the same files.',
       helpSec3Title: 'Verification and done',
@@ -691,13 +717,31 @@ window.__ModuleLoader__.load({
       workflowDeep: 'Глубоко',
       workflowLabel: 'Процесс',
       workflowHint: 'Глубина процесса для чата по задаче: быстро — без субагентов, глубоко — полный гейт и независимое ревью',
+      // Файлы и выбор модели/усилия для первого чата по задаче.
+      attachFiles: 'Прикрепить файлы',
+      attachHint: 'Прикрепить файлы к первому чату, запущенному из этой задачи',
+      attachRemove: 'Убрать вложение',
+      attachChip: 'Файлы: {n}',
+      attachFailed: 'Не удалось загрузить вложение',
+      attachTooLarge: 'Изображение больше 20 МБ',
+      attachLimit: 'Не больше {max} вложений на задачу',
+      modelLabel: 'Модель',
+      modelDefault: 'Модель по умолчанию',
+      modelLoading: 'Загружаем модели…',
+      modelUnavailable: 'Модели недоступны',
+      modelHint: 'Модель для первого чата из этой задачи; выбор также меняет модель DSH по умолчанию',
+      effortLabel: 'Усилие',
+      effortHint: 'Уровень рассуждений для выбранной модели',
+      effortDefault: 'Усилие по умолчанию',
+      chatModelFailed: 'Чат запущен, но выбранную модель применить не удалось',
+      chatAttachFailed: 'Чат запущен, но часть вложений не отправилась',
       // P2.8 keys (DESIGN-V3-P2.md §P2.8).
       helpButton: 'Как пользоваться',
       helpTitle: 'Как пользоваться доской',
       helpIntro: 'Коротко обо всём, что умеет доска. Esc закрывает панель.',
       helpClose: 'Закрыть справку',
       helpSec1Title: 'Быстрый старт',
-      helpSec1Body: 'Создайте задачу, выберите проект и процесс, задайте срок; Enter добавляет. «В чат» запускает работу.',
+      helpSec1Body: 'Создайте задачу, выберите проект, процесс, модель и файлы; Enter добавляет. «В чат» запускает работу и отправляет вложения.',
       helpSec2Title: 'Режимы процесса',
       helpSec2Body: 'Быстро — мелкие правки без субагентов. Стандарт — обычная работа, одно ревью. Глубоко — полный метод и гейт. В Git-проекте чат идёт в своём worktree и ветке; параллельные задачи не правят те же файлы.',
       helpSec3Title: 'Проверка и готово',
@@ -1094,6 +1138,75 @@ window.__ModuleLoader__.load({
       return WORKFLOW_ORDER.indexOf(value) === -1 ? WORKFLOW_DEFAULT : value;
     }
 
+    // The Host model catalog is grouped by provider. The Add form renders one
+    // flat list, so flatten it once and keep the reasoning metadata beside each
+    // model; malformed groups are skipped rather than rendered.
+    function flattenModelOptions(catalog) {
+      const options = [];
+      const groups = catalog && Array.isArray(catalog.groups) ? catalog.groups : EMPTY_LIST;
+      for (const group of groups) {
+        if (!group || typeof group.id !== 'string' || group.id === '' || !Array.isArray(group.models)) continue;
+        const providerName = typeof group.name === 'string' && group.name !== '' ? group.name : group.id;
+        for (const model of group.models) {
+          if (!model || typeof model.id !== 'string' || model.id === '') continue;
+          const reasoning = model.reasoning && typeof model.reasoning === 'object' ? model.reasoning : null;
+          const efforts = [];
+          if (reasoning && Array.isArray(reasoning.efforts)) {
+            for (const effort of reasoning.efforts) {
+              if (!effort || typeof effort.id !== 'string' || effort.id === '') continue;
+              efforts.push({
+                id: effort.id,
+                name: typeof effort.name === 'string' && effort.name !== '' ? effort.name : effort.id,
+              });
+            }
+          }
+          options.push({
+            key: group.id + '/' + model.id,
+            provider: group.id,
+            providerName,
+            id: model.id,
+            name: typeof model.name === 'string' && model.name !== '' ? model.name : model.id,
+            efforts,
+            defaultEffort: reasoning && typeof reasoning.defaultEffort === 'string' ? reasoning.defaultEffort : '',
+          });
+        }
+      }
+      return options;
+    }
+
+    // Only a supported raster image becomes image content; other images are
+    // attached verbatim as files (the agent can still read them by path).
+    function imageMediaType(file) {
+      const type = file && typeof file.type === 'string' ? file.type.toLowerCase() : '';
+      return IMAGE_MEDIA_TYPES.indexOf(type) === -1 ? null : type;
+    }
+
+    // Old snapshots and malformed host answers have no attachments; the row
+    // chip reads nothing rather than rendering garbage.
+    function taskAttachments(task) {
+      return task && Array.isArray(task.attachments) ? task.attachments : EMPTY_LIST;
+    }
+
+    function attachmentNames(task) {
+      const names = [];
+      for (const attachment of taskAttachments(task)) {
+        if (attachment && typeof attachment.name === 'string' && attachment.name !== '') names.push(attachment.name);
+      }
+      return names.join(', ');
+    }
+
+    function taskModelSelection(task) {
+      const raw = task && task.modelSelection;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+      if (typeof raw.provider !== 'string' || raw.provider === ''
+        || typeof raw.model !== 'string' || raw.model === '') return null;
+      return {
+        provider: raw.provider,
+        model: raw.model,
+        reasoningEffort: typeof raw.reasoningEffort === 'string' ? raw.reasoningEffort : '',
+      };
+    }
+
     // P1.1: old snapshots have no dod; anything malformed is ignored rather
     // than rendered, so one bad item cannot break the checklist.
     function normalizeDod(task) {
@@ -1469,7 +1582,7 @@ window.__ModuleLoader__.load({
     }
 
     // ---- Client transport (DESIGN.md §3.2 / §5.2) ---------------------------
-    function createBoardSource(ctx, getSpeech = () => null) {
+    function createBoardSource(ctx, getSpeech = () => null, getSessionRemote = () => null) {
       function failureResult(result) {
         const failure = (result && result.error) || {};
         const error = new Error(failure.message || 'Request failed');
@@ -1508,6 +1621,75 @@ window.__ModuleLoader__.load({
         return await fallbackCall(endpoint, payload, signal);
       }
 
+      // The Host model catalog is the same one the main composer's model seat
+      // uses; the Add form only reads it, it never changes the catalog.
+      async function modelCatalog() {
+        let remote = null;
+        try {
+          remote = getSessionRemote();
+        } catch (error) {
+          remote = null;
+        }
+        if (!remote) {
+          try {
+            remote = ctx.remote && ctx.remote.session ? ctx.remote.session : null;
+          } catch (error) {
+            remote = null;
+          }
+        }
+        if (!remote) {
+          try {
+            remote = ctx.get('remote.session') || null;
+          } catch (error) {
+            remote = null;
+          }
+        }
+        if (!remote || typeof remote.modelCatalog !== 'function') {
+          throw new Error('model catalog is unavailable');
+        }
+        const result = await remote.modelCatalog();
+        if (!result || result.ok !== true) {
+          const failure = result && result.error ? result.error : {};
+          throw new Error(typeof failure.message === 'string' ? failure.message : 'model catalog is unavailable');
+        }
+        return result.value;
+      }
+
+      // A raw byte upload keeps large files out of the JSON RPC envelope; the
+      // route shares the board's admission fence and returns the durable
+      // attachment reference the task stores.
+      async function uploadAttachment(file, meta, signal) {
+        const kind = meta && meta.kind === 'image' ? 'image' : 'file';
+        const params = new URLSearchParams();
+        params.set('kind', kind);
+        if (file && typeof file.name === 'string' && file.name !== '') params.set('name', file.name);
+        if (kind === 'image' && meta && typeof meta.mediaType === 'string') {
+          params.set('mediaType', meta.mediaType);
+        }
+        const response = await globalThis.fetch(CHANNEL + '/uploadAttachment?' + params.toString(), {
+          method: 'POST',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: file,
+          signal,
+        });
+        if (!response.ok) throw new Error('attachment upload failed: HTTP ' + response.status);
+        let body = null;
+        try {
+          body = await response.json();
+        } catch (error) {
+          body = null;
+        }
+        if (!body || body.ok !== true) {
+          const failure = body && body.error ? body.error : {};
+          const error = new Error(typeof failure.message === 'string' ? failure.message : 'attachment upload failed');
+          error.code = typeof failure.code === 'string' ? failure.code : 'upload_failed';
+          throw error;
+        }
+        const attachment = body.value && body.value.attachment ? body.value.attachment : null;
+        if (!attachment) throw new Error('attachment upload returned no reference');
+        return attachment;
+      }
+
       function openSession(sessionId) {
         try {
           const workspace = ctx.get('uiWorkspace');
@@ -1542,6 +1724,8 @@ window.__ModuleLoader__.load({
           sessionId,
           promptFailed: started.promptFailed === true,
           linkFailed: started.linkFailed === true,
+          modelFailed: started.modelFailed === true,
+          attachmentsFailed: started.attachmentsFailed === true,
         };
       }
 
@@ -1578,6 +1762,8 @@ window.__ModuleLoader__.load({
         runDigest: (payload, signal) => call('runDigest', payload || {}, signal),
         startSession: (payload, signal) => call('startSession', payload, signal),
         continueSession: (payload, signal) => call('continueSession', payload, signal),
+        uploadAttachment,
+        modelCatalog,
         startChat,
         openSession,
         backToChat() {
@@ -1630,6 +1816,16 @@ window.__ModuleLoader__.load({
       const [addMergeGroup, setAddMergeGroup] = React.useState('');
       // CLIENT-DESCRIPTION-EDITOR: the optional details field on the add form.
       const [addDescription, setAddDescription] = React.useState('');
+      // Task-creation extras: files upload as soon as they are chosen, so the
+      // form can show a per-file state before the task exists; model + effort
+      // stay optional and fall back to the DSH default.
+      const [addFiles, setAddFiles] = React.useState([]);
+      const [uploadError, setUploadError] = React.useState(null);
+      const [addModel, setAddModel] = React.useState(NO_MODEL_KEY);
+      const [addEffort, setAddEffort] = React.useState('');
+      const [modelOptions, setModelOptions] = React.useState(EMPTY_LIST);
+      const [modelStatus, setModelStatus] = React.useState('idle');
+      const [modelError, setModelError] = React.useState(null);
       const [adding, setAdding] = React.useState(false);
       const [sessions, setSessions] = React.useState({});
       const [prs, setPrs] = React.useState({});
@@ -1673,6 +1869,10 @@ window.__ModuleLoader__.load({
       const uiAppliedRef = React.useRef(false);
       const lastAuditModeRef = React.useRef('audit');
       const addingRef = React.useRef(false);
+      // The attachment set is read by an async submit, so a ref mirrors it.
+      const addFilesRef = React.useRef(EMPTY_LIST);
+      const uploadSeqRef = React.useRef(0);
+      const modelLoadedRef = React.useRef(false);
       const resolvingRef = React.useRef(null);
       const refreshingRef = React.useRef(false);
       const startingChatRef = React.useRef(null);
@@ -1726,6 +1926,104 @@ window.__ModuleLoader__.load({
         setStatus('ready');
         setLoadError(null);
       }, []);
+
+      // The model catalog is one Host-generation read, shared by every new
+      // task in this page mount. A missing catalog leaves the form usable with
+      // the DSH default instead of blocking task creation.
+      React.useEffect(() => {
+        if (modelLoadedRef.current) return;
+        modelLoadedRef.current = true;
+        let closed = false;
+        setModelStatus('loading');
+        const pending = typeof source.modelCatalog === 'function'
+          ? source.modelCatalog()
+          : Promise.reject(new Error('model catalog is unavailable'));
+        pending.then((catalog) => {
+          if (closed || !aliveRef.current) return;
+          setModelOptions(flattenModelOptions(catalog));
+          setModelStatus('ready');
+          setModelError(null);
+        }).catch((error) => {
+          if (closed || !aliveRef.current) return;
+          setModelOptions(EMPTY_LIST);
+          setModelStatus('error');
+          setModelError(error instanceof Error ? error.message : String(error));
+        });
+        return () => { closed = true; };
+      }, [source]);
+
+      // A ref mirrors the attachment list for the async submit path; React
+      // state alone would be one render behind the click that reads it.
+      React.useEffect(() => {
+        addFilesRef.current = addFiles;
+      }, [addFiles]);
+
+      const attachFiles = React.useCallback((list) => {
+        const incoming = Array.from(list || []);
+        if (incoming.length === 0 || !aliveRef.current) return;
+        setUploadError(null);
+        const room = Math.max(0, ATTACHMENT_MAX - addFilesRef.current.length);
+        const accepted = incoming.slice(0, room);
+        if (accepted.length < incoming.length) {
+          setUploadError(t('attachLimit', { max: ATTACHMENT_MAX }));
+        }
+        for (const file of accepted) {
+          uploadSeqRef.current += 1;
+          const id = 'attachment-' + String(uploadSeqRef.current);
+          if (typeof file.size === 'number' && file.size > ATTACHMENT_FILE_MAX_BYTES) {
+            setAddFiles(current => [...current, {
+              id,
+              name: typeof file.name === 'string' && file.name !== '' ? file.name : 'file',
+              status: 'error',
+              attachment: null,
+              error: t('attachTooLarge'),
+            }]);
+            continue;
+          }
+          const mediaType = imageMediaType(file);
+          setAddFiles(current => [...current, {
+            id,
+            name: typeof file.name === 'string' && file.name !== '' ? file.name : 'file',
+            status: 'uploading',
+            attachment: null,
+            error: null,
+          }]);
+          void (async () => {
+            try {
+              const attachment = await source.uploadAttachment(
+                file,
+                mediaType === null ? { kind: 'file' } : { kind: 'image', mediaType },
+              );
+              if (!aliveRef.current) return;
+              setAddFiles(current => current.map(entry => (
+                entry.id === id ? Object.assign({}, entry, { status: 'ready', attachment, error: null }) : entry
+              )));
+            } catch (error) {
+              if (!aliveRef.current) return;
+              setAddFiles(current => current.map(entry => (
+                entry.id === id
+                  ? Object.assign({}, entry, {
+                    status: 'error',
+                    attachment: null,
+                    error: error instanceof Error && error.message !== '' ? error.message : t('attachFailed'),
+                  })
+                  : entry
+              )));
+            }
+          })();
+        }
+      }, [source, t]);
+
+      const removeAddFile = React.useCallback((id) => {
+        if (!aliveRef.current) return;
+        setAddFiles(current => current.filter(entry => entry.id !== id));
+      }, []);
+
+      const chooseAddModel = React.useCallback((key) => {
+        const selected = modelOptions.find(item => item.key === key) || null;
+        setAddModel(selected === null ? NO_MODEL_KEY : selected.key);
+        setAddEffort(selected !== null && selected.defaultEffort !== '' ? selected.defaultEffort : '');
+      }, [modelOptions]);
 
       // P1.4: one metrics request per explicit load or snapshot refresh. Its
       // own controller is aborted by the next metrics call and by unmount.
@@ -1965,6 +2263,8 @@ window.__ModuleLoader__.load({
       const addTask = React.useCallback(async () => {
         const title = addTitle.trim();
         if (title === '' || addingRef.current) return false;
+        const files = addFilesRef.current;
+        if (files.some(entry => entry.status === 'uploading')) return false;
         addingRef.current = true;
         setAdding(true);
         const target = isKnownProject(snapshotRef.current, addProject) ? addProject : INBOX_ID;
@@ -1983,15 +2283,32 @@ window.__ModuleLoader__.load({
         // the key so the host stores no description at all.
         const description = normalizeDescription(addDescription);
         if (description !== '') payload.description = description;
+        const attachments = files
+          .filter(entry => entry.status === 'ready' && entry.attachment !== null)
+          .map(entry => entry.attachment);
+        if (attachments.length > 0) payload.attachments = attachments;
+        const selectedModel = modelOptions.find(item => item.key === addModel) || null;
+        if (selectedModel !== null) {
+          const effort = addEffort || selectedModel.defaultEffort || '';
+          payload.modelSelection = {
+            provider: selectedModel.provider,
+            model: selectedModel.id,
+            ...(effort === '' ? {} : { reasoningEffort: effort }),
+          };
+        }
         const added = await runMutation((signal) => source.createTask(payload, signal));
         addingRef.current = false;
         if (aliveRef.current) setAdding(false);
         if (added) {
           setAddTitle('');
           setAddDescription('');
+          setAddFiles([]);
+          setUploadError(null);
+          setAddModel(NO_MODEL_KEY);
+          setAddEffort('');
         }
         return added;
-      }, [addDescription, addLane, addMergeGroup, addProject, addTitle, addWorkflow, runMutation, source]);
+      }, [addDescription, addEffort, addFiles, addLane, addMergeGroup, addModel, addProject, addTitle, addWorkflow, modelOptions, runMutation, source]);
 
       const runAnalysis = React.useCallback(async (mode) => {
         if (analyzingRef.current) return false;
@@ -2101,6 +2418,10 @@ window.__ModuleLoader__.load({
           setActionError({ message: t('sessionLinkFailed') });
         } else if (outcome.promptFailed) {
           setActionError({ message: t('chatPromptFailed') });
+        } else if (outcome.modelFailed) {
+          setActionError({ message: t('chatModelFailed') });
+        } else if (outcome.attachmentsFailed) {
+          setActionError({ message: t('chatAttachFailed') });
         }
         const opened = source.openSession(outcome.sessionId);
         if (!opened) {
@@ -3009,6 +3330,18 @@ window.__ModuleLoader__.load({
         addLane,
         addMergeGroup,
         addDescription,
+        addFiles,
+        addModel,
+        addEffort,
+        modelOptions,
+        modelStatus,
+        modelError,
+        uploadError,
+        uploadingFiles: addFiles.some(entry => entry.status === 'uploading'),
+        attachFiles,
+        removeAddFile,
+        chooseAddModel,
+        setAddEffort,
         adding,
         setFilter: selectFilter,
         selectProject,
@@ -3625,8 +3958,26 @@ window.__ModuleLoader__.load({
       const {
         t, projects, value, onValue, project, onProject, workflow, onWorkflow, lane, onLane,
         mergeGroup, onMergeGroup, details, onDetails, onSubmit, disabled, inputRef, speech,
-        localeId,
+        localeId, files, onAttachFiles, onRemoveFile, models, modelStatus, modelError, model,
+        onModel, effort, onEffort, uploadError, uploading,
       } = props;
+      const fileInputRef = React.useRef(null);
+      const selectedModel = models.find(item => item.key === model) || null;
+      // A stale effort from a previously selected model falls back to that
+      // model's default instead of rendering an unmatched <option>.
+      const effortValue = selectedModel === null
+        ? ''
+        : (selectedModel.efforts.some(item => item.id === effort) ? effort : selectedModel.defaultEffort);
+      const failedFile = files.find(entry => entry.status === 'error') || null;
+      const attachmentError = failedFile !== null
+        ? (typeof failedFile.error === 'string' && failedFile.error !== '' ? failedFile.error : t('attachFailed'))
+        : uploadError;
+      const pickFiles = (event) => {
+        const list = event.target.files;
+        if (list && list.length > 0) onAttachFiles(list);
+        // Clear the input so choosing the same file again still fires change.
+        event.target.value = '';
+      };
       const options = [{ id: INBOX_ID, title: t('inbox') }];
       for (const item of projects) {
         if (item.id === INBOX_ID) continue;
@@ -3675,6 +4026,56 @@ window.__ModuleLoader__.load({
             },
           }),
         ]),
+        // File chips are uploaded before the task exists, so a slow or refused
+        // upload is visible and removable without blocking the title.
+        h('div', { key: 'attachments-row', className: 'tb-attach-row' }, [
+          h('input', {
+            key: 'file-input',
+            ref: fileInputRef,
+            type: 'file',
+            multiple: true,
+            className: 'tb-file-input',
+            tabIndex: -1,
+            'aria-hidden': 'true',
+            onChange: pickFiles,
+          }),
+          h('button', {
+            key: 'attach',
+            type: 'button',
+            className: 'tb-btn tb-btn-ghost tb-btn-sm tb-attach-btn',
+            title: t('attachHint'),
+            'aria-label': t('attachFiles'),
+            disabled: disabled || uploading,
+            onClick: () => {
+              if (fileInputRef.current) fileInputRef.current.click();
+            },
+          }, t('attachFiles')),
+          files.length === 0 ? null : h('ul', { key: 'files', className: 'tb-attach-list' }, files.map(entry => (
+            h('li', {
+              key: entry.id,
+              className: 'tb-attach-chip',
+              'data-status': entry.status,
+              title: entry.error || entry.name,
+            }, [
+              h('span', { key: 'name', className: 'tb-attach-name' }, entry.name),
+              entry.status === 'uploading' ? h(Spinner, { key: 'spinner' }) : null,
+              h('button', {
+                key: 'remove',
+                type: 'button',
+                className: 'tb-attach-remove',
+                title: t('attachRemove'),
+                'aria-label': t('attachRemove') + ' — ' + entry.name,
+                disabled,
+                onClick: () => onRemoveFile(entry.id),
+              }, '×'),
+            ])
+          ))),
+        ]),
+        attachmentError ? h('p', {
+          key: 'attach-error',
+          className: 'tb-attach-note',
+          role: 'note',
+        }, attachmentError) : null,
         h('select', {
           key: 'project',
           className: 'tb-select',
@@ -3709,6 +4110,40 @@ window.__ModuleLoader__.load({
             h('option', { key: value, value }, t(LANE_KEYS[value]))
           )),
         )),
+        // The model/effort pair is optional: leaving the default keeps the
+        // Host's current selection and spends no extra selectModel call.
+        h('select', {
+          key: 'model',
+          className: 'tb-select tb-model-select',
+          value: model,
+          'aria-label': t('modelLabel'),
+          title: modelStatus === 'error' && typeof modelError === 'string' && modelError !== ''
+            ? modelError
+            : t('modelHint'),
+          disabled: disabled || modelStatus === 'loading' || modelStatus === 'error',
+          onChange: (event) => onModel(event.target.value),
+        }, [h('option', { key: 'default', value: NO_MODEL_KEY }, modelStatus === 'loading'
+          ? t('modelLoading')
+          : modelStatus === 'error' ? t('modelUnavailable') : t('modelDefault'))].concat(
+          models.map(item => h('option', {
+            key: item.key,
+            value: item.key,
+          }, item.providerName + ' — ' + item.name)),
+        )),
+        selectedModel !== null && selectedModel.efforts.length > 0 ? h('select', {
+          key: 'effort',
+          className: 'tb-select tb-effort-select',
+          value: effortValue,
+          'aria-label': t('effortLabel'),
+          title: t('effortHint'),
+          disabled,
+          onChange: (event) => onEffort(event.target.value),
+        }, [h('option', { key: 'default', value: '' }, t('effortDefault'))].concat(
+          selectedModel.efforts.map(item => h('option', {
+            key: item.id,
+            value: item.id,
+          }, item.name)),
+        )) : null,
         // P4.2: explicit membership only — an empty field sends no group, so
         // unrelated cards are never grouped by inference.
         h('input', {
@@ -3727,7 +4162,7 @@ window.__ModuleLoader__.load({
           type: 'submit',
           className: 'tb-btn tb-btn-primary',
           title: t('hintAdd'),
-          disabled: disabled || value.trim() === '',
+          disabled: disabled || uploading || value.trim() === '',
         }, t('add')),
       ]);
     }
@@ -3988,6 +4423,11 @@ window.__ModuleLoader__.load({
       const workflowLabel = t(WORKFLOW_KEYS[workflow]);
       const workflowSaving = savingWorkflow === task.id;
       const workflowBusy = workflowSaving || Boolean(savingWorkflow);
+      // Task-creation extras: a malformed stored selection renders nothing; a
+      // real one is a read-only chip so the chosen model is visible later.
+      const modelSelection = taskModelSelection(task);
+      const attachments = taskAttachments(task);
+      const attachmentTitle = attachmentNames(task);
       // P4.2: group membership is host-recorded; the row only displays it,
       // because group edits go through the task tool in this unit.
       const mergeGroupName = normalizeMergeGroup(task.mergeGroup);
@@ -4360,6 +4800,25 @@ window.__ModuleLoader__.load({
           h('span', { key: 'label' }, workflowLabel),
         ]),
       ];
+      if (modelSelection !== null) {
+        const effortLabel = modelSelection.reasoningEffort === ''
+          ? ''
+          : ' · ' + modelSelection.reasoningEffort;
+        meta.push(h('span', {
+          key: 'model',
+          className: 'tb-model-chip',
+          title: t('modelLine', { model: modelSelection.provider + '/' + modelSelection.model }) + effortLabel,
+        }, modelSelection.model + effortLabel));
+      }
+      if (attachments.length > 0) {
+        meta.push(h('span', {
+          key: 'attachments',
+          className: 'tb-files-chip',
+          title: attachmentTitle === ''
+            ? t('attachChip', { n: attachments.length })
+            : t('attachChip', { n: attachments.length }) + ' · ' + attachmentTitle,
+        }, t('attachChip', { n: attachments.length })));
+      }
       // P5: the context chip is always present so the panel is discoverable
       // before any text exists; a dashed chip marks the empty state.
       meta.push(h('button', {
@@ -6814,8 +7273,20 @@ window.__ModuleLoader__.load({
             onMergeGroup: board.setAddMergeGroup,
             details: board.addDescription,
             onDetails: board.setAddDescription,
+            files: board.addFiles,
+            onAttachFiles: board.attachFiles,
+            onRemoveFile: board.removeAddFile,
+            models: board.modelOptions,
+            modelStatus: board.modelStatus,
+            modelError: board.modelError,
+            model: board.addModel,
+            onModel: board.chooseAddModel,
+            effort: board.addEffort,
+            onEffort: board.setAddEffort,
+            uploadError: board.uploadError,
+            uploading: board.uploadingFiles,
             onSubmit: submitAdd,
-            disabled: board.adding,
+            disabled: board.adding || board.uploadingFiles,
             inputRef: addRef,
           }),
           showHelp ? h(HelpPanel, { key: 'help', t, onClose: () => setShowHelp(false) }) : null,
@@ -7262,6 +7733,20 @@ window.__ModuleLoader__.load({
 .tb-select{flex:none;max-width:190px;font:inherit;font-size:13px;padding:7px 8px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);cursor:pointer}
 .tb-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .tb-workflow-select{max-width:132px}
+.tb-file-input{display:none}
+.tb-attach-row{display:flex;flex:1 1 100%;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.tb-attach-btn{flex:none}
+.tb-attach-list{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0;padding:0;list-style:none;min-width:0}
+.tb-attach-chip{display:inline-flex;align-items:center;gap:6px;max-width:240px;min-width:0;padding:2px 4px 2px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;background:var(--dsw-alias-bg-layer-1);font-size:11px;color:var(--dsw-alias-label-secondary)}
+.tb-attach-chip[data-status="error"]{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
+.tb-attach-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tb-attach-remove{display:inline-flex;align-items:center;justify-content:center;flex:none;width:18px;height:18px;padding:0;border:0;border-radius:50%;background:none;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:1;cursor:pointer}
+.tb-attach-remove:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.tb-attach-remove:disabled{opacity:.55;cursor:default}
+.tb-attach-note{flex:1 1 100%;margin:0;font-size:11px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}
+.tb-model-select{max-width:240px}
+.tb-effort-select{max-width:150px}
+.tb-model-chip,.tb-files-chip{display:inline-block;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;line-height:16px;padding:0 6px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:none;color:var(--dsw-alias-label-secondary);vertical-align:middle}
 .tb-filters{display:flex;align-items:center;gap:6px;flex:none}
 .tb-filter{font:inherit;font-size:12px;line-height:1.3;padding:3px 10px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:none;color:var(--dsw-alias-label-secondary);cursor:pointer}
 .tb-filter:hover{color:var(--dsw-alias-label-primary)}
@@ -7730,6 +8215,7 @@ a.tb-merge-pr:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);out
         // disabled, while the details microphone can use the same DSH Remote
         // as the conversation composer.
         let speech = null;
+        let sessionRemote = null;
         // Match the Voice input plugin's own client injection: `inject` waits
         // for the nested Remote and owns its cleanup. The board re-renders
         // once the optional remote appears, so a mic shown before activation
@@ -7738,7 +8224,13 @@ a.tb-merge-pr:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);out
           speech = scope.remote.speech || null;
           return () => { speech = null; };
         });
-        const source = createBoardSource(ctx, () => speech);
+        // The model catalog is optional: a window without the session Remote
+        // still creates tasks, it just disables the model picker.
+        ctx.inject(['remote.session'], (scope) => {
+          sessionRemote = scope.remote.session || null;
+          return () => { sessionRemote = null; };
+        });
+        const source = createBoardSource(ctx, () => speech, () => sessionRemote);
 
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',

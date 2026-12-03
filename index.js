@@ -10,6 +10,7 @@ import { createBoard } from './host/board.js';
 import { createStateStore, resolveStatePath } from './host/persistence.js';
 import { createRpcRoute } from './host/rpc.js';
 import { createTaskBoardTool } from './host/tool.js';
+import { createAttachmentUpload } from './host/upload.js';
 
 export const name = 'task-board';
 
@@ -34,6 +35,22 @@ export function apply(ctx) {
 
   const store = createStateStore({ statePath: resolveStatePath(), log });
   let board = null;
+
+  /**
+   * Read a service the board can live without. A profile that does not mount
+   * the attachment or file-upload plugin keeps the whole board (tool, prompt
+   * section and text chat) and only the file picker reports unavailability.
+   */
+  function optionalService(name) {
+    try {
+      const service = ctx.get(name);
+      return service === undefined || service === null ? null : service;
+    } catch {
+      return null;
+    }
+  }
+  const attachmentsService = optionalService('attachments');
+  const fileUploadsService = optionalService('fileUploads');
 
   /** The live agent for one session id, when the registry exposes it. */
   function liveAgentFor(agentId) {
@@ -71,6 +88,8 @@ export function apply(ctx) {
     llm: ctx.llm,
     agentDefaultModel: ctx.agentDefaultModel,
     sessionController: ctx.sessionController,
+    attachments: attachmentsService,
+    fileUploads: fileUploadsService,
     onSessionLinked: attachLinkedTaskContext,
     log,
   });
@@ -150,6 +169,12 @@ export function apply(ctx) {
     () => ctx.webServer.register(createRpcRoute({
       connection: ctx.connection,
       handleRpc: (endpoint, payload, signal) => board.handleRpc(endpoint, payload, signal),
+      handleUpload: createAttachmentUpload({
+        saveImage: input => board.saveImageAttachment(input),
+        saveFile: input => board.saveFileAttachment(input),
+        imageLimitBytes: attachmentsService?.imageLimits?.maxImageBytes,
+        log,
+      }),
       log,
     })),
     'task-board: rpc route',

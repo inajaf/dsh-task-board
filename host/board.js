@@ -33,6 +33,7 @@ import {
   DEFAULT_LANE,
   DEFAULT_WORKFLOW,
   DONE_CLOSED_ON_GITHUB_REASON,
+  IMAGE_MEDIA_TYPES,
   INBOX_ID,
   INBOX_TITLE,
   LANES,
@@ -54,9 +55,11 @@ import {
   isRecord,
   isSimilarSuggestion,
   linkTaskSession,
+  normalizeAttachments,
   normalizeSettings,
   normalizeWorkspaces,
   publicGuard,
+  publicModelSelection,
   publicSummary,
   publicVerdict,
   publicWorkLog,
@@ -434,6 +437,11 @@ export function createBoard({
   llm = null,
   agentDefaultModel = null,
   sessionController = null,
+  // Durable attachment storage and the Session-owned staged-receipt service.
+  // Null in a host that does not compose them; files then refuse with a clear
+  // code instead of failing plugin activation.
+  attachments = null,
+  fileUploads = null,
   sessions = null,
   workingDirectory = null,
   sessionQuery = null,
@@ -795,6 +803,8 @@ export function createBoard({
       branch: typeof task.branch === 'string' && task.branch !== '' ? task.branch : null,
       isolation: task.isolation === 'worktree' || task.isolation === 'workspace' ? task.isolation : null,
       mergeGroup: taskMergeGroup(task),
+      modelSelection: publicModelSelection(task.modelSelection),
+      attachments: normalizeAttachments(task.attachments),
       lastTest: isRecord(task.lastTest) ? { ...task.lastTest } : null,
       verdict: publicVerdict(task.verdict),
       guard: publicGuard(task.guard),
@@ -1065,6 +1075,8 @@ export function createBoard({
       workflow: body.workflow,
       lane: body.lane,
       mergeGroup: body.mergeGroup,
+      modelSelection: body.modelSelection,
+      attachments: body.attachments,
       source: 'user',
       projectId: project.id,
       projectTitle: project.title,
@@ -1074,6 +1086,69 @@ export function createBoard({
     queueAutoIssue(task.id);
     if (task.status === 'done') queueSummary(task.id);
     return { task: publicTask(state, task, workspaces()) };
+  }
+
+  /** Validate the shape of one attachment-service reference before it is stored. */
+  function publicAttachmentRef(ref) {
+    const normalized = normalizeAttachments([ref]);
+    if (normalized.length !== 1) {
+      throw new BoardError('attachment_rejected', 'The attachment service returned an unusable reference');
+    }
+    return normalized[0];
+  }
+
+  /**
+   * Store one image chosen in the Add form. The returned reference is the only
+   * thing the task keeps; the bytes live in the Host attachment store.
+   */
+  async function saveImageAttachment(input = {}) {
+    if (attachments === null || typeof attachments.saveImage !== 'function') {
+      throw new BoardError('attachments_unavailable', 'File attachments are unavailable in this profile');
+    }
+    const mediaType = typeof input.mediaType === 'string' ? input.mediaType.trim() : '';
+    if (!IMAGE_MEDIA_TYPES.includes(mediaType)) {
+      throw new BoardError('invalid_media_type', 'Only PNG, JPEG, WebP or GIF images are accepted');
+    }
+    if (!(input.data instanceof Uint8Array) || input.data.length === 0) {
+      throw new BoardError('invalid_attachment', 'The image upload is empty');
+    }
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    try {
+      const ref = await attachments.saveImage({
+        data: input.data,
+        mediaType,
+        ...(name === '' ? {} : { name }),
+      });
+      return publicAttachmentRef({ kind: 'image', ...ref });
+    } catch (error) {
+      if (error instanceof BoardError) throw error;
+      throw new BoardError('attachment_rejected', `The image was refused: ${String(error?.message ?? error)}`);
+    }
+  }
+
+  /**
+   * Store one generic file from the Add form. The bytes are streamed into the
+   * Host attachment store, so the plugin never buffers a large file in memory.
+   */
+  async function saveFileAttachment(input = {}) {
+    if (attachments === null || typeof attachments.saveFileStream !== 'function') {
+      throw new BoardError('attachments_unavailable', 'File attachments are unavailable in this profile');
+    }
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (name === '') {
+      throw new BoardError('invalid_attachment_name', 'A file attachment needs a name');
+    }
+    try {
+      const ref = await attachments.saveFileStream({
+        data: input.data,
+        name,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      });
+      return publicAttachmentRef({ kind: 'file', ...ref });
+    } catch (error) {
+      if (error instanceof BoardError) throw error;
+      throw new BoardError('attachment_rejected', `The file was refused: ${String(error?.message ?? error)}`);
+    }
   }
 
   /** Apply one task patch, persist only real changes, then queue issue transitions. */
@@ -1242,6 +1317,102 @@ export function createBoard({
   }
 
   /**
+   * Apply a task's chosen model to its new chat before the first prompt.
+   * Best-effort: a missing model service or an unavailable route is reported as
+   * a flag, because the task chat is still useful on the default model.
+   */
+  async function applyTaskModelSelection(task, sessionId) {
+    const selection = publicModelSelection(task.modelSelection);
+    if (selection === null) return false;
+    if (sessionController === null || typeof sessionController.selectModel !== 'function') {
+      log(`task-board: no model selection service; session ${sessionId} keeps the default model`);
+      return true;
+    }
+    try {
+      await sessionController.selectModel({
+        sessionId,
+        provider: selection.provider,
+        model: selection.model,
+        ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+      });
+      return false;
+    } catch (error) {
+      log(`task-board: applying model ${selection.provider}/${selection.model} to session ${sessionId} failed: ${error?.message ?? String(error)}`);
+      return true;
+    }
+  }
+
+  /**
+   * Turn stored task attachments into first-prompt content for one new chat.
+   * Images travel as base64 image parts (the prompt endpoint admits them);
+   * other files are re-staged as Session-owned receipts. A refused attachment
+   * is logged and reported, never allowed to block the brief itself.
+   */
+  async function taskAttachmentParts(task, sessionId) {
+    const refs = normalizeAttachments(task.attachments);
+    if (refs.length === 0) return { parts: [], failed: false };
+    if (attachments === null || fileUploads === null) {
+      log(`task-board: attachments are unavailable; session ${sessionId} starts without them`);
+      return { parts: [], failed: true };
+    }
+    const parts = [];
+    let failed = false;
+    // A text-only route would reject the whole prompt at admission; skip the
+    // images instead and report them so the brief itself still arrives.
+    let imagesAllowed = true;
+    let selection = publicModelSelection(task.modelSelection);
+    if (selection === null && agentDefaultModel !== null && typeof agentDefaultModel.currentSelection === 'function') {
+      try {
+        selection = publicModelSelection(agentDefaultModel.currentSelection());
+      } catch (error) {
+        selection = null;
+      }
+    }
+    if (selection !== null && llm !== null && typeof llm.resolveModelInfo === 'function') {
+      try {
+        const info = await llm.resolveModelInfo(selection.provider, selection.model);
+        imagesAllowed = info === undefined || info === null
+          || info.inputModalities === undefined
+          || info.inputModalities.includes('image');
+      } catch (error) {
+        imagesAllowed = true;
+      }
+    }
+    for (const ref of refs) {
+      try {
+        if (ref.kind === 'image') {
+          if (!imagesAllowed) throw new Error('the selected model does not accept image input');
+          if (typeof attachments.readImage !== 'function') throw new Error('image reads are unavailable');
+          const stored = await attachments.readImage(ref);
+          const data = stored !== null && typeof stored === 'object' ? stored.data : null;
+          if (!(data instanceof Uint8Array) || data.length === 0) throw new Error('the stored image is empty');
+          parts.push({
+            type: 'image',
+            mediaType: ref.mediaType,
+            data: Buffer.from(data).toString('base64'),
+            ...(ref.name === undefined ? {} : { name: ref.name }),
+          });
+        } else {
+          if (typeof attachments.readFileStream !== 'function') throw new Error('file reads are unavailable');
+          if (typeof fileUploads.uploadStream !== 'function') throw new Error('file staging is unavailable');
+          const staged = await fileUploads.uploadStream({
+            sessionId,
+            data: attachments.readFileStream(ref),
+            name: ref.name,
+          });
+          const receiptId = staged !== null && typeof staged === 'object' ? staged.receiptId : undefined;
+          if (typeof receiptId !== 'string' || receiptId === '') throw new Error('no upload receipt was minted');
+          parts.push({ type: 'file', receiptId });
+        }
+      } catch (error) {
+        failed = true;
+        log(`task-board: cannot attach ${ref.name ?? ref.attachmentId} to session ${sessionId}: ${error?.message ?? String(error)}`);
+      }
+    }
+    return { parts, failed };
+  }
+
+  /**
    * Host-owned chat start for a task (the Tasks page calls this instead of the
    * browser Remote namespaces so the whole create → link → prompt sequence has
    * one implementation and one failure model). The Host service calls are the
@@ -1279,6 +1450,9 @@ export function createBoard({
     if (sessionId === '') {
       throw new BoardError('chat_start_failed', 'The chat session could not be created');
     }
+    // Apply the task's chosen model before anything reaches the session, so the
+    // very first turn runs on the selection the person made when creating it.
+    const modelFailed = await applyTaskModelSelection(task, sessionId);
     // The session was created at the workspace path so it remains visible under
     // the project. Point the live agent at the task worktree, the same
     // WorkingDirectory operation the experimental worktree tool uses; files are
@@ -1317,6 +1491,9 @@ export function createBoard({
       linkFailed = true;
       log(`task-board: linking the new session to task ${id} failed: ${error?.message ?? String(error)}`);
     }
+    // Staged after the Agent exists (a receipt is Session-owned) and before the
+    // prompt, so the brief and its files arrive in the same user message.
+    const stagedAttachments = await taskAttachmentParts(task, sessionId);
     let promptFailed = false;
     let promptError;
     try {
@@ -1329,7 +1506,7 @@ export function createBoard({
         requestId: `task-board-${randomUUID()}`,
         sessionId,
         mode: 'queue',
-        content: [{ type: 'text', text: brief }],
+        content: [{ type: 'text', text: brief }, ...stagedAttachments.parts],
         ...(typeof body.timeZone === 'string' && body.timeZone !== '' ? { clientTimeZone: body.timeZone } : {}),
       }, promptSignal);
     } catch (error) {
@@ -1343,6 +1520,8 @@ export function createBoard({
       promptFailed,
       ...(worktreeEnterFailed ? { worktreeEnterFailed: true } : {}),
       ...(teamworkFailed ? { teamworkFailed: true } : {}),
+      ...(modelFailed ? { modelFailed: true } : {}),
+      ...(stagedAttachments.failed ? { attachmentsFailed: true } : {}),
       ...(promptError === undefined ? {} : { promptError }),
     };
   }
@@ -2948,5 +3127,7 @@ export function createBoard({
     sessionContext,
     ready,
     maybeRunDigest,
+    saveImageAttachment,
+    saveFileAttachment,
   };
 }

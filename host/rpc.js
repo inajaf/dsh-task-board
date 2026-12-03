@@ -57,10 +57,11 @@ function readBody(req) {
  * @param {object} options
  * @param {object} options.connection the Host `connection` service (injected)
  * @param {(endpoint: string, payload: unknown, signal: AbortSignal) => Promise<unknown>} options.handleRpc
+ * @param {(req: object, res: object, url: URL) => Promise<void>} [options.handleUpload]
  * @param {(message: string) => void} [options.log]
  * @returns {{ kind: 'prefix', path: string, handler: Function }}
  */
-export function createRpcRoute({ connection, handleRpc, log }) {
+export function createRpcRoute({ connection, handleRpc, handleUpload, log }) {
   const path = '/task-board';
   return {
     kind: 'prefix',
@@ -95,6 +96,13 @@ export function createRpcRoute({ connection, handleRpc, log }) {
       const endpoint = url.pathname.slice(path.length + 1);
       if (!ENDPOINT_PATTERN.test(endpoint)) {
         writeText(res, 404, 'not found');
+        return;
+      }
+
+      // Raw attachment intake. It shares this route's admission fence but
+      // deliberately skips the JSON envelope, so a file is streamed as bytes.
+      if (endpoint === 'uploadAttachment' && typeof handleUpload === 'function') {
+        await handleUpload(req, res, url);
         return;
       }
 
