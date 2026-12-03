@@ -52,7 +52,7 @@ The repository publishes a small index for the **Discover** tab. Enable the expe
 **Custom plugin indexes** bundle, open **Plugins → Discover → Add index source**, and use:
 
 ```text
-https://cdn.jsdelivr.net/gh/inajaf/dsh-task-board@92763464e354f7b4a35a622335ea558213fbc3f3/marketplace/index.json
+https://cdn.jsdelivr.net/gh/inajaf/dsh-task-board@e6816f0b99938dfa82e902f820e3a498200fc79f/marketplace/index.json
 ```
 
 The index installs the same public npm package in one click. **Discover → Task Board → Install** then restarts the plugin.
