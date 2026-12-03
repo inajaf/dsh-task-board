@@ -506,6 +506,7 @@ window.__ModuleLoader__.load({
       voiceTranscribing: 'Transcribing…',
       voiceStop: 'Stop recording and transcribe',
       voiceCancel: 'Cancel recording',
+      voiceDismiss: 'Dismiss the voice message',
       voicePermission: 'Microphone permission was denied. Allow it in the browser and try again.',
       voiceUnavailable: 'Voice input is unavailable. Enable the Voice input plugin in Plugins.',
       voiceNotReady: 'Voice recognition is not ready. Open Plugins → Voice input to prepare it.',
@@ -514,7 +515,7 @@ window.__ModuleLoader__.load({
       voiceFailed: 'Voice transcription failed. Try again.',
       voiceLanguageUnsupported: 'This voice provider does not support the current interface language.',
       voiceNoRussian: 'The built-in SenseVoice voice provider does not support Russian. Configure a Russian-capable speech provider in Plugins → Voice input.',
-      voiceWrongLanguage: 'The voice provider returned Chinese/Japanese/Korean text for your speech. Its language model does not support Russian; configure a Russian-capable provider.',
+      voiceWrongLanguage: 'The voice provider returned Chinese/Japanese/Korean text for your speech. Configure a speech provider that supports the current interface language.',
       // P6 keys: a compact per-task work log (decisions and next actions),
       // not a chat transcript.
       workLog: 'Work log',
@@ -890,6 +891,7 @@ window.__ModuleLoader__.load({
       voiceTranscribing: 'Распознаём речь…',
       voiceStop: 'Остановить запись и распознать',
       voiceCancel: 'Отменить запись',
+      voiceDismiss: 'Скрыть сообщение',
       voicePermission: 'Доступ к микрофону запрещён. Разрешите его в браузере и попробуйте снова.',
       voiceUnavailable: 'Голосовой ввод недоступен. Включите плагин Voice input в Plugins.',
       voiceNotReady: 'Распознавание речи не готово. Откройте Plugins → Voice input и подготовьте его.',
@@ -898,7 +900,7 @@ window.__ModuleLoader__.load({
       voiceFailed: 'Не удалось распознать речь. Попробуйте ещё раз.',
       voiceLanguageUnsupported: 'Голосовой провайдер не поддерживает язык интерфейса.',
       voiceNoRussian: 'Встроенный провайдер SenseVoice не поддерживает русский язык. Настройте провайдера с поддержкой русского в Plugins → Voice input.',
-      voiceWrongLanguage: 'Провайдер распознал речь как китайскую/японскую/корейскую. Его модель не поддерживает русский; настройте провайдера с русским языком.',
+      voiceWrongLanguage: 'Провайдер распознал речь как китайскую/японскую/корейскую. Настройте провайдера с поддержкой языка интерфейса.',
       // P6 keys: компактный журнал задачи (решения и следующие шаги),
       // а не расшифровка чата.
       workLog: 'Журнал',
@@ -3402,10 +3404,10 @@ window.__ModuleLoader__.load({
     function voiceLanguageFor(provider, catalog, localeId) {
       const display = String(localeId || 'en').toLowerCase().split(/[-_]/)[0];
       const languages = provider && Array.isArray(provider.languages) ? provider.languages : [];
-      // Prefer provider-side automatic detection when it exists; do not
-      // inherit a manually selected Chinese language for every recording.
-      if (languages.includes('auto')) return 'auto';
+      // Prefer the interface language when the provider supports it; fall
+      // back to provider-side detection before a manually selected language.
       if (languages.includes(display)) return display;
+      if (languages.includes('auto')) return 'auto';
       return catalog && catalog.selection ? catalog.selection.language : 'auto';
     }
 
@@ -3546,7 +3548,11 @@ window.__ModuleLoader__.load({
       }
 
       const busy = phase === 'requesting' || phase === 'transcribing';
-      const buttonTitle = phase === 'recording' ? t('voiceStop') : phase === 'idle' ? t('voiceHint') : t('voiceCancel');
+      const buttonTitle = phase === 'recording' ? t('voiceStop')
+        : phase === 'idle' ? t('voiceHint')
+          : phase === 'error' ? t('voiceDismiss')
+            : phase === 'requesting' ? t('voiceStarting')
+              : t('voiceTranscribing');
       return h('div', { className: 'tb-voice-wrap' }, [
         h('button', {
           key: 'mic',
@@ -7244,7 +7250,7 @@ window.__ModuleLoader__.load({
 
 .tb-details-row{display:flex;flex:1 1 100%;align-items:flex-start;gap:6px;min-width:0}
 .tb-details-row .tb-details-input{flex:1 1 auto;min-width:0;max-height:108px}
-.tb-voice-wrap{display:flex;flex-direction:column;align-items:center;gap:3px;flex:none;max-width:180px}
+.tb-voice-wrap{display:flex;flex-direction:column;align-items:center;gap:3px;flex:none;width:180px}
 .tb-mic-btn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;box-sizing:border-box;padding:0;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);cursor:pointer}
 .tb-mic-btn:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}
 .tb-mic-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
