@@ -60,7 +60,7 @@ The index installs the same public npm package in one click. **Discover → Task
 ### From the release tarball
 
 ```sh
-dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.1.2/inajaf-dsh-task-board-1.1.2.tgz
+dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.2.0/inajaf-dsh-task-board-1.2.0.tgz
 ```
 
 Use your profile name in place of `desktop` if needed. The tarball is the exact npm-packaged
@@ -133,7 +133,7 @@ The **AI backlog** panel controls how many proposed ideas are kept for a project
 
 - DeepSeek Harness `>= 0.2.2-rc.5` and a Web/Desktop profile.
 - Git is required only for the worktree feature; a plain directory project still works.
-- Voice-dictated Details uses the installed **Voice input** plugin and its configured speech provider; enable and prepare it in **Plugins**. Without it, the microphone is visible but disabled with the reason. Browser microphone permission is required.
+- Voice-dictated Details uses the installed **Voice input** plugin and its configured speech provider; enable and prepare it in **Plugins**. Without it, the microphone is visible but disabled with the reason. Browser microphone permission is required. The built-in SenseVoice provider supports `auto`, Chinese, English, Cantonese, Japanese and Korean, **not Russian**; use a Russian-capable speech provider for Russian. The board prefers `auto` when available and refuses CJK text for a non-CJK interface instead of inserting it.
 - The Agent Teams setting requires the Agent Teams capability in the profile.
 - Review and guard gates use the task board records; they do not run an external CI service.
 - Merge readiness is advisory. The plugin never merges, pushes or force-pushes.

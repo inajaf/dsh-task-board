@@ -512,6 +512,9 @@ window.__ModuleLoader__.load({
       voiceEmpty: 'No speech was recognized. Try again.',
       voiceTooLarge: 'The recording is too long for the voice input limit.',
       voiceFailed: 'Voice transcription failed. Try again.',
+      voiceLanguageUnsupported: 'This voice provider does not support the current interface language.',
+      voiceNoRussian: 'The built-in SenseVoice voice provider does not support Russian. Configure a Russian-capable speech provider in Plugins → Voice input.',
+      voiceWrongLanguage: 'The voice provider returned Chinese/Japanese/Korean text for your speech. Its language model does not support Russian; configure a Russian-capable provider.',
       // P6 keys: a compact per-task work log (decisions and next actions),
       // not a chat transcript.
       workLog: 'Work log',
@@ -893,6 +896,9 @@ window.__ModuleLoader__.load({
       voiceEmpty: 'Речь не распознана. Попробуйте ещё раз.',
       voiceTooLarge: 'Запись слишком длинная для лимита голосового ввода.',
       voiceFailed: 'Не удалось распознать речь. Попробуйте ещё раз.',
+      voiceLanguageUnsupported: 'Голосовой провайдер не поддерживает язык интерфейса.',
+      voiceNoRussian: 'Встроенный провайдер SenseVoice не поддерживает русский язык. Настройте провайдера с поддержкой русского в Plugins → Voice input.',
+      voiceWrongLanguage: 'Провайдер распознал речь как китайскую/японскую/корейскую. Его модель не поддерживает русский; настройте провайдера с русским языком.',
       // P6 keys: компактный журнал задачи (решения и следующие шаги),
       // а не расшифровка чата.
       workLog: 'Журнал',
@@ -3393,8 +3399,22 @@ window.__ModuleLoader__.load({
       return result;
     }
 
+    function voiceLanguageFor(provider, catalog, localeId) {
+      const display = String(localeId || 'en').toLowerCase().split(/[-_]/)[0];
+      const languages = provider && Array.isArray(provider.languages) ? provider.languages : [];
+      // Prefer provider-side automatic detection when it exists; do not
+      // inherit a manually selected Chinese language for every recording.
+      if (languages.includes('auto')) return 'auto';
+      if (languages.includes(display)) return display;
+      return catalog && catalog.selection ? catalog.selection.language : 'auto';
+    }
+
+    function looksLikeCjk(text) {
+      return /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(String(text || ''));
+    }
+
     function VoiceDetailsButton(props) {
-      const { t, speech, disabled, onText } = props;
+      const { t, speech, localeId, disabled, onText } = props;
       const [phase, setPhase] = React.useState('idle');
       const [message, setMessage] = React.useState('');
       const recorderRef = React.useRef(null);
@@ -3445,18 +3465,25 @@ window.__ModuleLoader__.load({
         }
         try {
           const catalog = voiceResultValue(await speech.catalog());
+          const providers = Array.isArray(catalog.providers) ? catalog.providers : [];
+          const provider = providers.find((item) => item && item.id === catalog.selection.providerId) || null;
           const maxBytes = Number.isFinite(catalog.maxAudioBytes) ? catalog.maxAudioBytes : 4 * 1024 * 1024;
           const bytes = await recorder.stop(catalog.maxDurationSeconds);
           if (bytes.length > maxBytes) throw new Error('voiceTooLarge');
+          const language = voiceLanguageFor(provider, catalog, localeId);
           abortRef.current = new AbortController();
           const result = await speech.transcribe({
             audioBase64: voiceAudioBase64(bytes),
             providerId: catalog.selection.providerId,
-            language: catalog.selection.language,
+            language,
           }, abortRef.current.signal);
           const transcript = voiceResultValue(result);
           const text = transcript && typeof transcript.text === 'string' ? transcript.text.trim() : '';
           if (text === '') throw new Error('voiceEmpty');
+          const display = String(localeId || 'en').toLowerCase().split(/[-_]/)[0];
+          if (display !== 'zh' && display !== 'ja' && display !== 'ko' && looksLikeCjk(text)) {
+            throw new Error('voiceWrongLanguage');
+          }
           if (!aliveRef.current) return;
           onText(text);
           setPhase('idle');
@@ -3478,6 +3505,14 @@ window.__ModuleLoader__.load({
           const providers = Array.isArray(catalog.providers) ? catalog.providers : [];
           const provider = providers.find((item) => item && item.id === catalog.selection.providerId);
           if (!provider) throw new Error('voiceUnavailable');
+          const display = String(localeId || 'en').toLowerCase().split(/[-_]/)[0];
+          const languages = Array.isArray(provider.languages) ? provider.languages : [];
+          if (!languages.includes(display) && !languages.includes('auto')) {
+            throw new Error('voiceLanguageUnsupported');
+          }
+          if (display === 'ru' && !languages.includes('ru')) {
+            throw new Error('voiceNoRussian');
+          }
           const preparation = provider.preparation && provider.preparation.phase;
           if (preparation !== 'ready' && preparation !== 'standby' && preparation !== 'waking') {
             throw new Error('voiceNotReady');
@@ -3584,6 +3619,7 @@ window.__ModuleLoader__.load({
       const {
         t, projects, value, onValue, project, onProject, workflow, onWorkflow, lane, onLane,
         mergeGroup, onMergeGroup, details, onDetails, onSubmit, disabled, inputRef, speech,
+        localeId,
       } = props;
       const options = [{ id: INBOX_ID, title: t('inbox') }];
       for (const item of projects) {
@@ -3624,6 +3660,7 @@ window.__ModuleLoader__.load({
             key: 'voice',
             t,
             speech,
+            localeId,
             disabled,
             onText: (text) => {
               const current = details.trim();
@@ -6757,6 +6794,7 @@ window.__ModuleLoader__.load({
             key: 'add',
             t,
             speech: voiceAvailable ? source.speech : null,
+            localeId: source.localeId(),
             projects,
             value: board.addTitle,
             onValue: board.setAddTitle,
