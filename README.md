@@ -52,7 +52,7 @@ The repository publishes a small index for the **Discover** tab. Enable the expe
 **Custom plugin indexes** bundle, open **Plugins → Discover → Add index source**, and use:
 
 ```text
-https://cdn.jsdelivr.net/gh/inajaf/dsh-task-board@7133598e45eeed19269d3914247ea1a84532b3a5/marketplace/index.json
+https://cdn.jsdelivr.net/gh/inajaf/dsh-task-board@f9223c2abce2631c4a67ee0b72ae2255ebb35b08/marketplace/index.json
 ```
 
 The index installs the same public npm package in one click. **Discover → Task Board → Install** then restarts the plugin.
@@ -60,7 +60,7 @@ The index installs the same public npm package in one click. **Discover → Task
 ### From the release tarball
 
 ```sh
-dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.2.1/inajaf-dsh-task-board-1.2.1.tgz
+dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.2.2/inajaf-dsh-task-board-1.2.2.tgz
 ```
 
 Use your profile name in place of `desktop` if needed. The tarball is the exact npm-packaged
