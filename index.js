@@ -49,6 +49,15 @@ export function apply(ctx) {
       return null;
     }
   }
+  /** Resolve an optional service at call time, not at plugin activation. */
+  function liveService(name) {
+    try {
+      const service = ctx.get(name);
+      return service === undefined || service === null ? null : service;
+    } catch {
+      return null;
+    }
+  }
   const attachmentsService = optionalService('attachments');
   const fileUploadsService = optionalService('fileUploads');
 
@@ -88,6 +97,8 @@ export function apply(ctx) {
     llm: ctx.llm,
     agentDefaultModel: ctx.agentDefaultModel,
     sessionController: ctx.sessionController,
+    planMode: () => liveService('planMode'),
+    goals: () => liveService('goals'),
     attachments: attachmentsService,
     fileUploads: fileUploadsService,
     onSessionLinked: attachLinkedTaskContext,

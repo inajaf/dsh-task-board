@@ -94,7 +94,7 @@ const OUTLINE_ENTRY_LIMIT = 40;
 const OUTLINE_FILE_BYTES = 2048;
 const OUTLINE_FILE_CHARS = 1500;
 const OUTLINE_FILES = ['README.md', 'README', 'AGENTS.md'];
-const PATCH_KEYS = ['title', 'notes', 'description', 'status', 'priority', 'dueAt', 'workflow', 'lane', 'mergeGroup'];
+const PATCH_KEYS = ['title', 'notes', 'description', 'plan', 'status', 'priority', 'dueAt', 'workflow', 'lane', 'mergeGroup'];
 const SETTINGS_KEYS = ['autoIssues', 'autoCiTasks', 'wipLimit', 'weeklyDigest', 'autoSummary', 'verdictGate', 'guardGate', 'worktreeChats', 'teamworkChats', 'autoComputerUse'];
 const LIST_LIMIT_DEFAULT = 50;
 const LIST_LIMIT_MAX = 200;
@@ -446,6 +446,10 @@ export function createBoard({
   workingDirectory = null,
   sessionQuery = null,
   github = null,
+  // Optional DSH services: plan mode before code and the long-running goal.
+  // A profile without them keeps the board; the related features degrade.
+  planMode = null,
+  goals = null,
   // The Agent Teams service (`ctx.agentTeams` in production). Null outside a
   // profile that ships it; a task chat then starts without Team tools instead
   // of failing the start.
@@ -464,6 +468,19 @@ export function createBoard({
     throw new TypeError('createBoard requires a state store with load() and save()');
   }
 
+  // A service may be injected as a getter when it is mounted after this plugin.
+  // Resolve it at call time so a late plan-mode/goals mount is still seen.
+  function optionalServiceAt(value) {
+    if (typeof value !== 'function') return value;
+    try {
+      const service = value();
+      return service === undefined ? null : service;
+    } catch {
+      return null;
+    }
+  }
+  const currentPlanMode = () => optionalServiceAt(planMode);
+  const currentGoals = () => optionalServiceAt(goals);
   const githubService = github ?? createGithubService({ log });
   const clock = typeof now === 'function' ? now : () => now;
   const nowIso = () => toIso(clock());
@@ -782,6 +799,23 @@ export function createBoard({
     }
   }
 
+  /** The linked session's goal phase, when the goals service is present. */
+  function publicGoal(task) {
+    try {
+      const sessionId = typeof task?.sessionId === 'string' ? task.sessionId.trim() : '';
+      const service = currentGoals();
+      if (sessionId === '' || sessions === null || typeof sessions.get !== 'function'
+        || service === null || typeof service.get !== 'function') return null;
+      const agent = sessions.get(sessionId);
+      if (agent === undefined || agent === null) return null;
+      const goal = service.get(agent);
+      if (goal === undefined || goal === null || typeof goal.phase !== 'string') return null;
+      return { phase: goal.phase, activation: goal.activation === 'armed' ? 'armed' : 'disarmed' };
+    } catch {
+      return null;
+    }
+  }
+
   function publicTask(state, task, workspaceList) {
     return {
       id: task.id,
@@ -790,6 +824,8 @@ export function createBoard({
       title: task.title,
       notes: task.notes,
       description: typeof task.description === 'string' && task.description !== '' ? task.description : null,
+      plan: typeof task.plan === 'string' && task.plan !== '' ? task.plan : null,
+      goal: publicGoal(task),
       workLog: publicWorkLog(task.workLog),
       status: task.status,
       priority: task.priority,
@@ -1055,11 +1091,14 @@ export function createBoard({
     const state = await ensureState();
     const list = workspaces();
     const githubByProject = await detectGithubByProject(list);
-    return buildSnapshot(state, list, {
+    const snapshot = buildSnapshot(state, list, {
       model: currentModel(),
       statePath: store.statePath ?? '',
       githubByProject,
     });
+    // The goal is per linked session, not state; attach it for the UI chip.
+    snapshot.tasks = snapshot.tasks.map(task => ({ ...task, goal: publicGoal(task) }));
+    return snapshot;
   }
 
   async function createTaskRpc(body) {
@@ -1069,6 +1108,7 @@ export function createBoard({
       title: body.title,
       notes: body.notes,
       description: body.description,
+      plan: body.plan,
       priority: body.priority,
       status: body.status,
       dueAt: body.dueAt,
@@ -1164,7 +1204,12 @@ export function createBoard({
     if (state.revision !== before) {
       await persist(state);
       queueIssueTransition(id, previousStatus, updated.status);
-      if (previousStatus !== 'done' && updated.status === 'done') queueSummary(id);
+      if (previousStatus !== 'done' && updated.status === 'done') {
+        queueSummary(id);
+        // The goal is the continuation contract; a completed task implies the
+        // goal is achieved. Failure is logged and never blocks the done gate.
+        await completeGoalForTask(updated);
+      }
     }
     return updated;
   }
@@ -1181,7 +1226,7 @@ export function createBoard({
       throw new BoardError('invalid_patch', `Unsupported patch field(s): ${unknown.join(', ')}`);
     }
     if (keys.length === 0) {
-      throw new BoardError('invalid_patch', 'patch must include at least one of title, notes, description, status, priority, dueAt, workflow, lane, mergeGroup');
+      throw new BoardError('invalid_patch', 'patch must include at least one of title, notes, description, plan, status, priority, dueAt, workflow, lane, mergeGroup');
     }
     const current = findTaskById(state, id);
     const doneTransition = body.patch.status === 'done' && current.status !== 'done';
@@ -1423,6 +1468,59 @@ export function createBoard({
    * the brief names that worktree, so the chat cannot accidentally edit the
    * checkout another task chat is using.
    */
+  const MAX_GOAL_OBJECTIVE = 1200;
+
+  /** The long-running goal objective for one task chat. */
+  function goalObjective(task) {
+    const id = typeof task?.id === 'string' ? task.id : '';
+    const title = typeof task?.title === 'string' ? task.title : '';
+    return clampText(
+      `Complete task board task ${id} "${title}". Read the approved plan and DoD from the task board (task_board action "get_task"). Follow the Plan Gate: do not edit before approval. Run the full test command in the plan's Tests. Do not mark this goal complete; the task board completes it when the task is done with a passing test, complete DoD and verdict/guard.`,
+      MAX_GOAL_OBJECTIVE,
+    );
+  }
+
+  /**
+   * Create or adopt the task's DSH goal. Called after the first brief prompt so
+   * the brief wins the first turn; a missing service/agent is reported, never
+   * fatal. Existing active/paused/blocked goals are left alone.
+   */
+  async function ensureGoalForTask(task, sessionId) {
+    if (task === null || task === undefined || task.status === 'done' || task.workflow === 'quick') return false;
+    const service = currentGoals();
+    if (service === null || typeof service.create !== 'function' || typeof service.get !== 'function') return false;
+    try {
+      const agent = sessions !== null && typeof sessions.get === 'function' ? sessions.get(sessionId) : null;
+      if (agent === null || agent === undefined) return true;
+      const current = service.get(agent);
+      if (current !== undefined && current !== null && current.phase !== 'complete') return false;
+      service.create(agent, { objective: goalObjective(task) });
+      return false;
+    } catch (error) {
+      log(`task-board: cannot create a goal for task ${task.id}: ${error?.message ?? String(error)}`);
+      return true;
+    }
+  }
+
+  /** Complete the linked session's active goal after the task reaches done. */
+  async function completeGoalForTask(task) {
+    if (task === null || task === undefined || typeof task.sessionId !== 'string') return false;
+    const service = currentGoals();
+    if (service === null || typeof service.complete !== 'function' || typeof service.get !== 'function') return false;
+    if (sessions === null || typeof sessions.get !== 'function') return false;
+    try {
+      const agent = sessions.get(task.sessionId);
+      if (agent === null || agent === undefined) return false;
+      const current = service.get(agent);
+      if (current === undefined || current === null || current.phase !== 'active') return false;
+      service.complete(agent, { id: current.id, revision: current.revision });
+      return false;
+    } catch (error) {
+      log(`task-board: cannot complete the goal for task ${task.id}: ${error?.message ?? String(error)}`);
+      return true;
+    }
+  }
+
   async function startSessionRpc(body) {
     const state = await ensureState();
     const id = requireId(body.id, 'startSession');
@@ -1491,6 +1589,40 @@ export function createBoard({
       linkFailed = true;
       log(`task-board: linking the new session to task ${id} failed: ${error?.message ?? String(error)}`);
     }
+    // Plan mode must be selected before the prompt: the pending selection is
+    // appended at the first accepted pre-step, so the very first model step runs
+    // under plan guidance. Standard/deep tasks without a plan get the gate;
+    // quick is the explicit opt-out and a recorded plan needs no re-plan.
+    let planModeFailed = false;
+    let planModeError = null;
+    const needsPlanGate = task.workflow !== 'quick' && (typeof task.plan !== 'string' || task.plan.trim() === '');
+    if (needsPlanGate) {
+      try {
+        const agent = sessions !== null && typeof sessions.get === 'function' ? sessions.get(sessionId) : null;
+        // Resolve late and from the host context: an agent context may not
+        // inject planMode, and reading an uninjected Cordis property throws.
+        const controller = currentPlanMode();
+        // A profile without the optional plan-mode package is not a failure:
+        // the brief's fallback still asks for a plan and a manual approval stop.
+        if (controller !== null && controller !== undefined) {
+          if (agent === null || agent === undefined || typeof controller.set !== 'function') {
+            planModeFailed = true;
+            planModeError = 'plan mode has no live agent or set() is unavailable';
+          } else {
+            const outcome = controller.set(agent, true);
+            if (outcome === 'cancelled') {
+              planModeFailed = true;
+              planModeError = 'plan mode selection was cancelled by a pending opposite state';
+            }
+          }
+        }
+      } catch (error) {
+        planModeFailed = true;
+        planModeError = clampText(String(error?.message ?? error), 300);
+        log(`task-board: cannot enter plan mode for session ${sessionId}: ${planModeError}`);
+      }
+      if (planModeFailed) log(`task-board: session ${sessionId} starts without plan mode; the brief asks for a manual plan stop`);
+    }
     // Staged after the Agent exists (a receipt is Session-owned) and before the
     // prompt, so the brief and its files arrive in the same user message.
     const stagedAttachments = await taskAttachmentParts(task, sessionId);
@@ -1514,6 +1646,7 @@ export function createBoard({
       promptError = clampText(String(error?.message ?? error), 300);
       log(`task-board: prompting the new session failed: ${promptError}`);
     }
+    const goalFailed = promptFailed ? false : await ensureGoalForTask(task, sessionId);
     return {
       sessionId,
       linkFailed,
@@ -1521,6 +1654,9 @@ export function createBoard({
       ...(worktreeEnterFailed ? { worktreeEnterFailed: true } : {}),
       ...(teamworkFailed ? { teamworkFailed: true } : {}),
       ...(modelFailed ? { modelFailed: true } : {}),
+      ...(planModeFailed ? { planModeFailed: true } : {}),
+      ...(planModeError === null ? {} : { planModeError }),
+      ...(goalFailed ? { goalFailed: true } : {}),
       ...(stagedAttachments.failed ? { attachmentsFailed: true } : {}),
       ...(promptError === undefined ? {} : { promptError }),
     };
@@ -1696,6 +1832,74 @@ export function createBoard({
       log(`task-board: prompting the analysis session failed: ${promptError}`);
     }
     return { sessionId, promptFailed, ...(promptError === undefined ? {} : { promptError }) };
+  }
+
+  /** The gate message for an existing chat that must be planned now. */
+  function planTaskPrompt(task, planModeFailed) {
+    const id = typeof task?.id === 'string' ? task.id : '';
+    const title = typeof task?.title === 'string' ? task.title : '';
+    const gate = planModeFailed
+      ? 'Plan mode could not be activated. Call task_board action "record_plan" with the plan and STOP; ask the user to approve; do not edit until they reply.'
+      : 'Plan mode is active. Review the task context, work log and worktree; call exit_plan_mode with the plan; do not edit until approved.';
+    return `Plan this task before code. Task ${id}: ${title}. ${gate} The plan must include: Goal; Done predicate; Units (one verify command each); Files/write scope; Tests (full test command + lane guard + visual check if UI); Review/verdict/land gate; Risks; Next step. After approval: call task_board action "record_plan" with the approved plan and continue.${typeof task?.plan === 'string' && task.plan.trim() !== '' ? ' Re-plan: review the recorded plan and propose an updated one.' : ''}`;
+  }
+
+  /**
+   * Plan an existing task chat (the old-task upgrade path). It activates plan
+   * mode on the live linked agent and queues one gate message; the user still
+   * approves through exit_plan_mode. Never creates a second chat.
+   */
+  async function planTaskRpc(body) {
+    const state = await ensureState();
+    const id = requireId(body.id, 'planTask');
+    const task = findTaskById(state, id);
+    const sessionId = typeof task.sessionId === 'string' ? task.sessionId.trim() : '';
+    if (sessionId === '') {
+      throw new BoardError('no_session', 'Plan this task needs a linked chat session; start a chat first');
+    }
+    if (sessionController === null || typeof sessionController.prompt !== 'function') {
+      throw new BoardError('chat_unavailable', 'Chat sessions are not available in this profile');
+    }
+    const agent = sessions !== null && typeof sessions.get === 'function' ? sessions.get(sessionId) : null;
+    if (agent === null || agent === undefined) {
+      throw new BoardError('chat_not_live', 'Open the task chat first; its agent is not live');
+    }
+    const controller = currentPlanMode();
+    if (controller === null || controller === undefined || typeof controller.set !== 'function') {
+      throw new BoardError('plan_unavailable', 'Plan mode is not available in this profile');
+    }
+    let planModeFailed = false;
+    let planModeError = null;
+    try {
+      const outcome = controller.set(agent, true);
+      if (outcome === 'cancelled') {
+        planModeFailed = true;
+        planModeError = 'plan mode selection was cancelled by a pending opposite state';
+      }
+    } catch (error) {
+      planModeFailed = true;
+      planModeError = clampText(String(error?.message ?? error), 300);
+      log(`task-board: planTask cannot enter plan mode for ${sessionId}: ${planModeError}`);
+    }
+    // Re-attach the task context: an old chat may predate the current plugin.
+    notifySessionLinked(sessionId);
+    let promptFailed = false;
+    try {
+      const promptSignal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(30_000)
+        : undefined;
+      await sessionController.prompt({
+        requestId: `task-board-plan-${randomUUID()}`,
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: planTaskPrompt(task, planModeFailed) }],
+      }, promptSignal);
+    } catch (error) {
+      promptFailed = true;
+      log(`task-board: planTask prompt failed for ${sessionId}: ${error?.message ?? String(error)}`);
+    }
+    const goalFailed = promptFailed ? false : await ensureGoalForTask(task, sessionId);
+    return { sessionId, promptFailed, planModeFailed, ...(planModeError === null ? {} : { planModeError }), goalFailed };
   }
 
   async function continueSessionRpc(body, signal) {
@@ -2781,6 +2985,7 @@ export function createBoard({
       title: args.title,
       notes: args.notes,
       description: args.description,
+      plan: args.plan,
       priority: args.priority,
       status: args.status,
       dueAt: args.dueAt,
@@ -2798,6 +3003,23 @@ export function createBoard({
     return { action: 'create', task: publicTask(state, task, workspaces()) };
   }
 
+  async function recordPlanTool(args) {
+    const state = await ensureState();
+    const id = requireId(args.id, 'record_plan');
+    if (typeof args.plan !== 'string') {
+      throw new BoardError('invalid_plan', 'record_plan requires a plan string');
+    }
+    const task = await applyTaskUpdate(state, id, { plan: args.plan });
+    return { action: 'record_plan', task: publicTask(state, task, workspaces()) };
+  }
+
+  async function getTaskTool(args) {
+    const state = await ensureState();
+    const id = requireId(args.id, 'get_task');
+    const task = findTaskById(state, id);
+    return { action: 'get_task', task: publicTask(state, task, workspaces()) };
+  }
+
   async function updateTool(args) {
     const state = await ensureState();
     const id = requireId(args.id, 'update');
@@ -2806,7 +3028,7 @@ export function createBoard({
       if (Object.hasOwn(args, key) && args[key] !== undefined) patch[key] = args[key];
     }
     if (Object.keys(patch).length === 0) {
-      throw new BoardError('invalid_arguments', 'update needs at least one of title, notes, description, status, priority, dueAt, workflow, lane, mergeGroup');
+      throw new BoardError('invalid_arguments', 'update needs at least one of title, notes, description, plan, status, priority, dueAt, workflow, lane, mergeGroup');
     }
     const current = findTaskById(state, id);
     const doneTransition = patch.status === 'done' && current.status !== 'done';
@@ -3015,13 +3237,15 @@ export function createBoard({
       case 'record_verdict': return recordVerdictTool(args);
       case 'record_guard': return recordGuardTool(args);
       case 'record_summary': return recordSummaryTool(args);
+      case 'record_plan': return recordPlanTool(args);
+      case 'get_task': return getTaskTool(args);
       case 'append_work_log': return appendWorkLogTool(args);
       case 'generate_summary': return generateSummaryTool(args);
       case 'generate_description': return generateDescriptionTool(args);
       case 'merge_readiness': return mergeReadinessTool(args, exec);
       case 'set_dod': return setDodTool(args);
       default:
-        throw new BoardError('invalid_action', `Unknown task_board action: ${String(args.action)}; use list, create, update, delete, analyze, link_session, record_test, record_verdict, record_guard, record_summary, append_work_log, generate_description, set_dod, start_chat, continue_chat or cancel_chat`);
+        throw new BoardError('invalid_action', `Unknown task_board action: ${String(args.action)}; use list, create, update, delete, analyze, link_session, record_test, record_verdict, record_guard, record_summary, record_plan, get_task, append_work_log, generate_description, set_dod, start_chat, continue_chat or cancel_chat`);
     }
   }
 
@@ -3042,6 +3266,7 @@ export function createBoard({
       case 'linkSession': return linkSessionRpc(body);
       case 'startSession': return startSessionRpc(body);
       case 'startAnalysisSession': return startAnalysisSessionRpc(body);
+      case 'planTask': return planTaskRpc(body);
       case 'continueSession': return continueSessionRpc(body, signal);
       case 'recordTest': return recordTestRpc(body);
       case 'recordVerdict': return recordVerdictRpc(body);

@@ -95,7 +95,8 @@ export const DONE_BACKFILL_REASON = 'backfilled on creation';
 /** Issue-state reconciliation uses the same forced path as other non-user transitions. */
 export const DONE_CLOSED_ON_GITHUB_REASON = 'closed on GitHub';
 export const MAX_SOURCE_REF = 300;
-export const MAX_SESSION_CONTEXT = 1400;
+export const MAX_SESSION_CONTEXT = 2800;
+export const MAX_PLAN = 6000;
 /** Definition of Done: a small checklist per task, replaced through `setDod`. */
 export const MAX_DOD_ITEMS = 10;
 export const MAX_DOD_TEXT = 200;
@@ -977,6 +978,34 @@ function normalizeDescription(value) {
   return description === '' ? null : clampText(description, MAX_DESCRIPTION);
 }
 
+/**
+ * Validate one plan write: trimmed markdown, 1..MAX_PLAN characters, or null.
+ * Newlines are meaningful for the plan, so only control characters that would
+ * break a prompt are removed; empty clears the field.
+ */
+function validatePlan(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new BoardError('invalid_plan', 'Task plan must be a string');
+  }
+  const plan = value
+    .replace(/\r\n?/gu, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '')
+    .trim();
+  if (plan === '') return null;
+  if (plan.length > MAX_PLAN) {
+    throw new BoardError('invalid_plan', `Task plan must be at most ${MAX_PLAN} characters`);
+  }
+  return plan;
+}
+
+/** Normalize one stored plan: trim, preserve newlines, clamp to the bound. */
+function normalizePlan(value) {
+  if (typeof value !== 'string') return null;
+  const plan = value.replace(/\r\n?/gu, '\n').trim();
+  return plan === '' ? null : clampText(plan, MAX_PLAN);
+}
+
 /** Validate one task status. */
 function validateStatus(value, fallback = 'todo') {
   if (value === undefined || value === null) return fallback;
@@ -1098,6 +1127,7 @@ function normalizeTask(raw) {
     title,
     notes: typeof raw.notes === 'string' ? clampText(raw.notes, MAX_NOTES) : '',
     description: normalizeDescription(raw.description),
+    plan: normalizePlan(raw.plan),
     workLog: normalizeWorkLog(raw.workLog),
     status,
     priority: PRIORITIES.includes(raw.priority) ? raw.priority : 'normal',
@@ -1286,6 +1316,7 @@ export function createTask(state, input, options = {}) {
     title,
     notes,
     description: validateDescription(input?.description),
+    plan: validatePlan(input?.plan),
     workLog: [],
     status,
     priority,
@@ -1474,6 +1505,10 @@ export function updateTask(state, id, patch, options = {}) {
   if (Object.hasOwn(source, 'description')) {
     const description = validateDescription(source.description);
     if (description !== task.description) next.description = description;
+  }
+  if (Object.hasOwn(source, 'plan')) {
+    const plan = validatePlan(source.plan);
+    if (plan !== task.plan) next.plan = plan;
   }
   if (Object.hasOwn(source, 'priority')) {
     const priority = validatePriority(source.priority, task.priority);
@@ -2170,6 +2205,7 @@ export function buildSnapshot(state, workspaces, extras = {}) {
       title: task.title,
       notes: task.notes,
       description: typeof task.description === 'string' && task.description !== '' ? task.description : null,
+      plan: typeof task.plan === 'string' && task.plan !== '' ? task.plan : null,
       workLog: publicWorkLog(task.workLog),
       status: task.status,
       priority: task.priority,
@@ -2452,6 +2488,9 @@ export function buildPromptSummary(state, workspaces) {
 const MAX_CONTEXT_TITLE = 160;
 const MAX_CONTEXT_PROJECT = 120;
 const MAX_CONTEXT_ID = 120;
+const MAX_CONTEXT_PLAN = 500;
+const MAX_CONTEXT_DOD = 320;
+const MAX_CONTEXT_CHECKPOINT = 180;
 
 /** One interpolated context value: single line, control-free, bounded. */
 function contextValue(value, max) {
@@ -2494,11 +2533,28 @@ export function buildSessionContext(task, project = null) {
   const lane = LANES.includes(task.lane) ? task.lane : DEFAULT_LANE;
   const projectTitle = contextValue(project?.title, MAX_CONTEXT_PROJECT) || UNKNOWN_PROJECT_TITLE;
   const verification = contextVerification(task.lastTest);
+  const planText = typeof task.plan === 'string' && task.plan.trim() !== ''
+    ? contextValue(task.plan, MAX_CONTEXT_PLAN)
+    : 'not recorded — record one before editing';
+  const dodItems = Array.isArray(task.dod) ? task.dod.filter(item => isRecord(item) && typeof item.text === 'string') : [];
+  const dodDone = dodItems.filter(item => item.done === true).length;
+  const dodNext = dodItems.filter(item => item.done !== true).slice(0, 3);
+  const dodText = dodItems.length === 0
+    ? 'not set — add 2-4 items with set_dod'
+    : `${dodDone}/${dodItems.length} done${dodNext.length === 0 ? '; all done' : `; next: ${dodNext.map(item => contextValue(item.text, 80)).join(' | ')}`}`;
+  const lastLog = Array.isArray(task.workLog) && task.workLog.length > 0 ? task.workLog[task.workLog.length - 1] : null;
+  const lastCheckpoint = isRecord(lastLog) && typeof lastLog.text === 'string'
+    ? contextValue(lastLog.text, MAX_CONTEXT_CHECKPOINT)
+    : 'none yet';
   const lines = [
     '## Task board — linked task',
     `This chat session is linked to the task board task "${title}" (id: ${id}, status: ${status}, priority: ${priority}, lane: ${lane}) in project ${projectTitle}.`,
     `Workflow: ${workflow}. Follow the brief's playbook: read project instructions/skills first, smallest diff, verify on the real surface, record the test, keep output small. Lane guard: ${laneGuard(lane)}.`,
     `Last verification: ${verification}.`,
+    `Plan: ${planText}`,
+    `DoD: ${contextValue(dodText, MAX_CONTEXT_DOD)}`,
+    `Last checkpoint: ${lastCheckpoint}`,
+    `Full plan: task_board action "get_task" id "${id}" when you need the complete text.`,
     'Before finishing this turn: run the relevant checks/tests, then record the result with the task_board tool (action "record_test", result "pass" | "fail", kind "automated" | "manual" | "visual", note "<what you ran>").',
     'After the change, use Computer Use only when the diff needs an in-app/UI action; record kind "visual".',
     'Set the task to "done" with task_board action "update" only when the work is complete and the verification passed; otherwise keep it "doing" and state clearly what remains.',

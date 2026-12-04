@@ -14,7 +14,7 @@
 
 import { DEFAULT_LANE, DEFAULT_WORKFLOW, LANES, TEST_KINDS, WORKFLOWS, laneGuard, normalizeSettings } from './state.js';
 
-export const MAX_BRIEF = 4800;
+export const MAX_BRIEF = 7000;
 export const MAX_PLAYBOOK = 700;
 export const MAX_LANE_GUARD = 200;
 /** The brief carries only a compact tail of the log; the task keeps the rest. */
@@ -28,6 +28,9 @@ export const MAX_BRIEF_WORK_LOG = 900;
  * its budget.
  */
 export const MAX_BRIEF_DETAILS = 600;
+export const MAX_BRIEF_PLAN = 900;
+export const MAX_BRIEF_DOD = 500;
+export const MAX_BRIEF_PLAN_GATE = 600;
 
 const MAX_BRIEF_TITLE = 200;
 const MAX_BRIEF_ID = 120;
@@ -110,6 +113,47 @@ function safeLine(value, max) {
     .replace(/\s+/gu, ' ')
     .trim();
   return text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text;
+}
+
+/**
+ * One multi-line block (the recorded plan): control characters are removed but
+ * newlines stay meaningful; the block is bounded by the caller's budget.
+ */
+function safeBlock(value, max) {
+  const text = String(value ?? '')
+    .replace(/\r\n?/gu, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]/gu, '')
+    .trim();
+  return text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text;
+}
+
+/** The plan-first instruction, scaled by workflow and existing plan. */
+function planGateText(workflow, hasPlan) {
+  if (workflow === 'quick') {
+    return 'Quick plan: call task_board action "record_plan" with 3 bullets (goal, change, verify), then proceed.';
+  }
+  if (hasPlan) return '';
+  return 'Plan gate: this task must be planned before code. If plan mode is active: explore first, call exit_plan_mode with the plan, and do not edit until approved. If plan mode is not active: call task_board action "record_plan" with the plan and STOP; ask the user to approve; do not edit until they reply. After approval: call record_plan with the approved plan, then follow the workflow playbook.';
+}
+
+/** Render the bounded Definition-of-Done checklist for the brief. */
+function dodBlock(raw, max) {
+  const items = Array.isArray(raw)
+    ? raw.filter(item => item !== null && typeof item === 'object' && typeof item.text === 'string')
+    : [];
+  if (items.length === 0) return ['Definition of Done: not set — add 2-4 items with set_dod.'];
+  const done = items.filter(item => item.done === true).length;
+  const lines = [`Definition of Done (${done}/${items.length}):`];
+  let used = lines[0].length;
+  for (const item of items.slice(0, 8)) {
+    const text = safeLine(item.text, 120);
+    if (text === '') continue;
+    const line = `- [${item.done === true ? 'x' : ' '}] ${text}`;
+    if (used + line.length + 1 > max) break;
+    lines.push(line);
+    used += line.length + 1;
+  }
+  return lines;
 }
 
 /**
@@ -209,6 +253,10 @@ export function buildTaskBrief({ task, project, worktree, state } = {}) {
   const isolation = isolationPath === ''
     ? null
     : safeLine(`Isolation: worktree ${isolationPath} on branch ${isolationBranch}`, MAX_BRIEF_ISOLATION);
+  const hasPlan = typeof source.plan === 'string' && source.plan.trim() !== '';
+  const planText = hasPlan ? safeBlock(source.plan, MAX_BRIEF_PLAN) : '';
+  const planGate = safeLine(planGateText(workflow, hasPlan), MAX_BRIEF_PLAN_GATE);
+  const dodLines = dodBlock(source.dod, MAX_BRIEF_DOD);
   const workLog = recentWorkLog(source.workLog);
   // `newest last` matches the stored order; the hint keeps a new chat from
   // reading the tail as the oldest decision.
@@ -221,6 +269,10 @@ export function buildTaskBrief({ task, project, worktree, state } = {}) {
     `Task: ${title} (id: ${id}, status: ${status}, priority: ${priority}) | Workflow: ${workflow} | Lane: ${lane}`,
     `Project: ${projectTitle} (${projectPath})`,
     ...(isolation === null ? [] : [isolation]),
+    ...(planGate === '' ? [] : [planGate, '']),
+    ...(planText === '' ? [] : ['Plan (recorded; follow it and update at checkpoints):', planText, '']),
+    ...dodLines,
+    '',
     `Notes: ${notes}`,
     ...(details === '' ? [] : [`Details: ${details}`]),
     `Last verification: ${verification}`,

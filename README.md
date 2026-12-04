@@ -24,6 +24,7 @@ Coding agents are good at editing; they are less reliable at remembering what "d
 
 - **Projects and tasks** — group work by DeepSeek Harness workspace, or keep it in Inbox. Search, filter, priorities and due dates stay in one place.
 - **Workflow modes** — `quick`, `standard` and `deep` each give the task chat a different, bounded playbook.
+- **Plan gate and goal** — a Standard/Deep task without a plan starts its chat in DSH plan mode: the agent explores, presents the plan for review, and records the approved plan. A DSH goal keeps the session working until the task is done. Quick tasks skip both; an existing chat gets **Plan this task**.
 - **Lanes** — `general`, `backend`, `frontend`, `docs`, `security`, `data` and `infra`; a create without a lane is auto-triaged.
 - **Details with voice input** — a separate field up to 12,000 characters, with a microphone that uses the installed DSH Voice input plugin; the transcript is inserted into the editable field.
 - **Files and model at creation** — attach images and other files to a new task; Start chat delivers them with the brief (images as model-visible content, other files as durable read-only copies). Model and Effort sit side by side in the Add form; Effort stays disabled until you pick a model with effort levels. The optional choice applies to the first task chat. The selection is the same Host selection the composer uses, so it also becomes the default for new chats; Continue keeps the warmed session as it is.
@@ -61,7 +62,7 @@ The index installs the same public npm package in one click. **Discover → Task
 ### From the release tarball
 
 ```sh
-dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.4.0/inajaf-dsh-task-board-1.4.0.tgz
+dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.5.0/inajaf-dsh-task-board-1.5.0.tgz
 ```
 
 Use your profile name in place of `desktop` if needed. The tarball is the exact npm-packaged
@@ -103,7 +104,8 @@ The agent-facing `task_board` tool exposes the same operations: list, create, up
 The brief is bounded and compact. It includes the task id, project, active workflow and lane, details, latest verification, the recent work log, and the project's own instructions. It also includes:
 
 - a **Post-implementation review** block: one fresh, read-only reviewer subagent that did not write the change, with the task id, DoD, changed files, verification and diff/SHA; the reviewer records `record_verdict` with the head SHA;
-- a **Post-implementation app check** block: inspect the diff; if the touched flow needs an in-app action, use DSH Computer Use, reproduce it and record a `visual` test; otherwise record a manual check.
+- a **Post-implementation app check** block: inspect the diff; if the touched flow needs an in-app action, use DSH Computer Use, reproduce it and record a `visual` test; otherwise record a manual check;
+- a bounded **plan, DoD and last checkpoint** ledger on every linked turn, so compaction does not lose the approved plan; `get_task` returns the full plan.
 
 The author never records their own verdict. A failing verdict gets one fix/re-review cycle. There is no reviewer hierarchy or manager-of-managers step.
 
