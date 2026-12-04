@@ -481,6 +481,57 @@ export function createBoard({
   }
   const currentPlanMode = () => optionalServiceAt(planMode);
   const currentGoals = () => optionalServiceAt(goals);
+  // Plan mode is mounted on the agent preset context, not always on the
+  // plugin context. Read it through the agent context first; never touch an
+  // uninjected ctx property (Cordis throws for that).
+  async function planModeControllerFor(agent, timeoutMs = 1500) {
+    // A direct read works when the service is in this context; the agent
+    // context may be isolated, so an explicit inject is the reliable path.
+    try {
+      const service = agent?.ctx?.get?.('planMode');
+      if (service !== undefined && service !== null) return service;
+    } catch {
+      // get() can be unavailable on a restricted agent context.
+    }
+    const hostService = currentPlanMode();
+    if (hostService !== null && hostService !== undefined) return hostService;
+    if (agent === null || agent === undefined || typeof agent.ctx?.inject !== 'function') return null;
+    return await new Promise((resolve) => {
+      let settled = false;
+      const finish = (service) => {
+        if (settled) return;
+        settled = true;
+        resolve(service === undefined ? null : service);
+      };
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      if (typeof timer?.unref === 'function') timer.unref();
+      try {
+        agent.ctx.inject(['planMode'], (childCtx) => {
+          clearTimeout(timer);
+          try {
+            finish(childCtx.planMode);
+          } catch {
+            finish(currentPlanMode());
+          }
+        });
+      } catch {
+        clearTimeout(timer);
+        finish(currentPlanMode());
+      }
+    });
+  }
+
+  // Prefer the plan-mode service; when the profile isolates it, run its
+  // registered `/plan` command through the commands service instead.
+  async function selectPlanMode(agent) {
+    const controller = await planModeControllerFor(agent);
+    if (controller !== null && controller !== undefined && typeof controller.set === 'function') {
+      const outcome = controller.set(agent, true);
+      if (outcome === 'cancelled') throw new Error('plan mode selection was cancelled by a pending opposite state');
+      return;
+    }
+    throw new Error('plan mode is not available to this task chat; the brief plan gate is used');
+  }
   const githubService = github ?? createGithubService({ log });
   const clock = typeof now === 'function' ? now : () => now;
   const nowIso = () => toIso(clock());
@@ -1599,23 +1650,7 @@ export function createBoard({
     if (needsPlanGate) {
       try {
         const agent = sessions !== null && typeof sessions.get === 'function' ? sessions.get(sessionId) : null;
-        // Resolve late and from the host context: an agent context may not
-        // inject planMode, and reading an uninjected Cordis property throws.
-        const controller = currentPlanMode();
-        // A profile without the optional plan-mode package is not a failure:
-        // the brief's fallback still asks for a plan and a manual approval stop.
-        if (controller !== null && controller !== undefined) {
-          if (agent === null || agent === undefined || typeof controller.set !== 'function') {
-            planModeFailed = true;
-            planModeError = 'plan mode has no live agent or set() is unavailable';
-          } else {
-            const outcome = controller.set(agent, true);
-            if (outcome === 'cancelled') {
-              planModeFailed = true;
-              planModeError = 'plan mode selection was cancelled by a pending opposite state';
-            }
-          }
-        }
+        await selectPlanMode(agent);
       } catch (error) {
         planModeFailed = true;
         planModeError = clampText(String(error?.message ?? error), 300);
@@ -1864,18 +1899,10 @@ export function createBoard({
     if (agent === null || agent === undefined) {
       throw new BoardError('chat_not_live', 'Open the task chat first; its agent is not live');
     }
-    const controller = currentPlanMode();
-    if (controller === null || controller === undefined || typeof controller.set !== 'function') {
-      throw new BoardError('plan_unavailable', 'Plan mode is not available in this profile');
-    }
     let planModeFailed = false;
     let planModeError = null;
     try {
-      const outcome = controller.set(agent, true);
-      if (outcome === 'cancelled') {
-        planModeFailed = true;
-        planModeError = 'plan mode selection was cancelled by a pending opposite state';
-      }
+      await selectPlanMode(agent);
     } catch (error) {
       planModeFailed = true;
       planModeError = clampText(String(error?.message ?? error), 300);

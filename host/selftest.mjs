@@ -2543,7 +2543,13 @@ test('board: startSession creates, links and prompts a task chat (host-owned)', 
   const created = await board.handleRpc('createTask', { title: 'Start from board', projectId: 'w1' });
   const id = created.task.id;
   const started = await board.handleRpc('startSession', { id, timeZone: 'Asia/Baku' });
-  assert.deepEqual(started, { sessionId: 'session-new', linkFailed: false, promptFailed: false });
+  assert.deepEqual(started, {
+    sessionId: 'session-new',
+    linkFailed: false,
+    promptFailed: false,
+    planModeFailed: true,
+    planModeError: 'plan mode is not available to this task chat; the brief plan gate is used',
+  });
   assert.deepEqual(sessionCalls.create[0], { workspaceId: 'w1' });
   assert.equal(sessionCalls.prompt.length, 1);
   const prompt = sessionCalls.prompt[0];
@@ -2666,7 +2672,13 @@ test('board: task model and attachments reach the first prompt', async () => {
   assert.deepEqual(created.task.attachments, [imageRef, fileRef]);
 
   const started = await board.handleRpc('startSession', { id: created.task.id });
-  assert.deepEqual(started, { sessionId: 'session-extras', linkFailed: false, promptFailed: false });
+  assert.deepEqual(started, {
+    sessionId: 'session-extras',
+    linkFailed: false,
+    promptFailed: false,
+    planModeFailed: true,
+    planModeError: 'plan mode is not available to this task chat; the brief plan gate is used',
+  });
   assert.deepEqual(calls.select[0], {
     sessionId: 'session-extras',
     provider: 'deepseek',
@@ -8850,6 +8862,56 @@ test('board: late-mounted plan mode and goals are resolved at call time', async 
   const snapshot = await board.handleRpc('snapshot', {});
   assert.equal(snapshot.tasks.find(task => task.id === created.task.id).goal.phase, 'active');
 });
+
+test('board: agent-scoped plan mode service is used when the host has none', async () => {
+  const planMode = makePlanModeService();
+  const agent = { ctx: { get: (name) => name === 'planMode' ? planMode : undefined } };
+  const board = makeBoard({
+    store: memoryStore(),
+    sessionController: makeChatController({ sessionId: 'session-agent-scope' }),
+    sessions: { get: () => agent },
+    planMode: null,
+  });
+  const created = await board.handleRpc('createTask', { title: 'Agent-scoped plan' });
+  const started = await board.handleRpc('startSession', { id: created.task.id });
+  assert.equal(started.planModeFailed, undefined);
+  assert.equal(planMode.calls.length, 1);
+});
+
+test('board: a missing plan mode service is reported, never silent', async () => {
+  const board = makeBoard({
+    store: memoryStore(),
+    sessionController: makeChatController({ sessionId: 'session-no-plan' }),
+    sessions: { get: () => ({ ctx: {} }) },
+  });
+  const created = await board.handleRpc('createTask', { title: 'No plan service' });
+  const started = await board.handleRpc('startSession', { id: created.task.id });
+  assert.equal(started.planModeFailed, true);
+  assert.match(started.planModeError, /not available/u);
+});
+
+test('board: agent-context inject resolves the plan mode service', async () => {
+  const planMode = makePlanModeService();
+  const agent = {
+    ctx: {
+      inject(deps, callback) {
+        callback(deps.includes('planMode') ? { planMode } : {});
+        return () => {};
+      },
+    },
+  };
+  const board = makeBoard({
+    store: memoryStore(),
+    sessionController: makeChatController({ sessionId: 'session-inject' }),
+    sessions: { get: () => agent },
+    planMode: null,
+  });
+  const created = await board.handleRpc('createTask', { title: 'Injected plan' });
+  const started = await board.handleRpc('startSession', { id: created.task.id });
+  assert.equal(started.planModeFailed, undefined);
+  assert.equal(planMode.calls.length, 1);
+});
+
 
 test('board: quick and already-planned tasks do not enter plan mode; done completes the goal', async () => {
   const planMode = makePlanModeService();
