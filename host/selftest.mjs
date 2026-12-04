@@ -8744,12 +8744,23 @@ test('state: plan is trimmed, bounded, exposed and survives a reload', () => {
   const plan = '# Plan\nGoal: ship it\n\nTests: node host/selftest.mjs';
   const task = createTask(state, { title: 'Plan it', plan }, { id: 'plan-1', now: ISO });
   assert.equal(task.plan, plan);
+  assert.equal(task.planApproved, false);
   const publicTask = buildSnapshot(state, [], [], null).tasks.find(item => item.id === task.id);
   assert.equal(publicTask.plan, plan);
+  assert.equal(publicTask.planApproved, false);
+  const approved = updateTask(state, task.id, { planApproved: true });
+  assert.equal(approved.planApproved, true);
+  assert.equal(buildSnapshot(state, [], [], null).tasks.find(item => item.id === task.id).planApproved, true);
   const reloaded = normalizeState(JSON.parse(JSON.stringify(state)));
   assert.equal(reloaded.tasks[0].plan, plan);
+  assert.equal(reloaded.tasks[0].planApproved, true);
+  const unapprovedTask = createTask(state, { title: 'No plan' }, { id: 'plan-2', now: ISO });
+  assert.throws(() => updateTask(state, unapprovedTask.id, { planApproved: true }), error => error.code === 'invalid_plan_approval');
+  const replanned = updateTask(state, task.id, { plan: '# Plan\nChanged' });
+  assert.equal(replanned.planApproved, false, 'editing a plan invalidates approval');
   const cleared = updateTask(state, task.id, { plan: '' });
   assert.equal(cleared.plan, null);
+  assert.equal(cleared.planApproved, false);
   assert.throws(() => updateTask(state, task.id, { plan: 42 }), error => error.code === 'invalid_plan');
   assert.throws(() => updateTask(state, task.id, { plan: 'x'.repeat(MAX_PLAN + 1) }), error => error.code === 'invalid_plan');
   const raw = createEmptyState();
@@ -8767,9 +8778,12 @@ test('brief: plan gate, quick plan, recorded plan and DoD are bounded', () => {
   assert.match(quick, /Quick plan: call task_board action "record_plan"/u);
   assert.doesNotMatch(quick, /Plan gate:/u);
   const plan = buildTaskBrief({ task: { ...base, workflow: 'standard', plan: '# Plan\nGoal; Done' }, project: null });
-  assert.ok(plan.includes('Plan (recorded; follow it and update at checkpoints):'));
+  assert.ok(plan.includes('Plan (recorded but NOT approved; do not edit until approval):'));
   assert.match(plan, /Goal; Done/u);
-  assert.doesNotMatch(plan, /Plan gate:/u);
+  assert.match(plan, /Plan gate: a plan is recorded but NOT approved/u);
+  const approvedPlan = buildTaskBrief({ task: { ...base, workflow: 'standard', plan: '# Plan\nGoal; Done', planApproved: true }, project: null });
+  assert.ok(approvedPlan.includes('Plan (approved; follow it and update at checkpoints):'));
+  assert.doesNotMatch(approvedPlan, /Plan gate:/u);
   const dod = buildTaskBrief({ task: { ...base, workflow: 'standard', dod: [
     { id: '1', text: 'One', done: true }, { id: '2', text: 'Two', done: false },
   ] }, project: null });
@@ -8786,8 +8800,13 @@ test('context: plan, DoD and the last checkpoint are re-injected', () => {
     dod: [{ text: 'A', done: true }, { text: 'B', done: false }],
     workLog: [{ at: ISO, text: 'Checkpoint: tests pass' }],
   }, null);
-  assert.match(context, /Plan: # Plan Read the task/u);
+  assert.match(context, /Plan \(recorded but NOT approved; do not edit until approval\): # Plan Read the task/u);
   assert.match(context, /DoD: 1\/2 done; next: B/u);
+  const approvedContext = buildSessionContext({
+    id: 'ctx-2', title: 'Ctx approved', status: 'doing', priority: 'normal',
+    plan: '# Plan\nRead the task', planApproved: true,
+  }, null);
+  assert.match(approvedContext, /Plan \(approved; follow it\): # Plan Read the task/u);
   assert.match(context, /Last checkpoint: Checkpoint: tests pass/u);
   assert.match(context, /Full plan: task_board action "get_task"/u);
   assert.ok(context.length <= MAX_SESSION_CONTEXT);
@@ -8801,13 +8820,22 @@ test('board: record_plan/get_task round-trip and the snapshot exposes the plan',
   const plan = '# Plan\nGoal: plan it\nTests: node host/selftest.mjs';
   const recorded = await board.runTool({ action: 'record_plan', id, plan });
   assert.equal(recorded.task.plan, plan);
+  assert.equal(recorded.task.planApproved, false);
   const snapshot = await board.handleRpc('snapshot', {});
   assert.equal(snapshot.tasks.find(task => task.id === id).plan, plan);
+  assert.equal(snapshot.tasks.find(task => task.id === id).planApproved, false);
   const detail = await board.runTool({ action: 'get_task', id });
   assert.equal(detail.task.plan, plan);
-  assert.match(renderToolResult({ action: 'get_task' }, detail), /Plan:/u);
+  assert.equal(detail.task.planApproved, false);
+  assert.match(renderToolResult({ action: 'get_task' }, detail), /Plan approval: pending/u);
+  const approved = await board.runTool({ action: 'record_plan', id, plan, approved: true });
+  assert.equal(approved.task.planApproved, true);
+  assert.match(renderToolResult({ action: 'record_plan' }, approved), /Plan approved/u);
+  assert.equal((await board.handleRpc('snapshot', {})).tasks.find(task => task.id === id).planApproved, true);
   const cleared = await board.runTool({ action: 'record_plan', id, plan: '' });
   assert.equal(cleared.task.plan, null);
+  assert.equal(cleared.task.planApproved, false);
+  await assert.rejects(board.runTool({ action: 'record_plan', id, plan: '', approved: true }), error => error.code === 'invalid_plan_approval');
   await assert.rejects(board.runTool({ action: 'record_plan', id, plan: 42 }), error => error.code === 'invalid_plan');
 });
 
@@ -8828,8 +8856,12 @@ test('board: startSession enters plan mode before the prompt and creates one goa
   const started = await board.handleRpc('startSession', { id: created.task.id });
   assert.equal(started.planModeFailed, undefined);
   assert.equal(started.goalFailed, undefined);
-  assert.deepEqual(order, ['set', 'prompt', 'goal']);
+  assert.deepEqual(order, ['set', 'prompt'], 'no goal before plan approval');
   assert.equal(planMode.calls[0].active, true);
+  assert.equal(goals.calls.create.length, 0);
+  const approved = await board.runTool({ action: 'record_plan', id: created.task.id, plan: '# Approved plan', approved: true });
+  assert.equal(approved.task.planApproved, true);
+  assert.deepEqual(order, ['set', 'prompt', 'goal']);
   assert.equal(goals.calls.create.length, 1);
   assert.match(goals.calls.create[0].request.objective, new RegExp(created.task.id, 'u'));
   const snapshot = await board.handleRpc('snapshot', {});
@@ -8858,6 +8890,8 @@ test('board: late-mounted plan mode and goals are resolved at call time', async 
   assert.equal(started.planModeFailed, undefined);
   assert.equal(started.goalFailed, undefined);
   assert.equal(planMode.calls.length, 1);
+  assert.equal(goals.calls.create.length, 0, 'no goal before plan approval');
+  await board.runTool({ action: 'record_plan', id: created.task.id, plan: '# Late plan', approved: true });
   assert.equal(goals.calls.create.length, 1);
   const snapshot = await board.handleRpc('snapshot', {});
   assert.equal(snapshot.tasks.find(task => task.id === created.task.id).goal.phase, 'active');
@@ -8924,8 +8958,10 @@ test('board: quick and already-planned tasks do not enter plan mode; done comple
   assert.equal(goals.calls.create.length, 0, 'quick gets no goal');
   const planned = await board.handleRpc('createTask', { title: 'Planned', plan: '# Plan' });
   await board.handleRpc('startSession', { id: planned.task.id });
-  assert.equal(planMode.calls.length, 0, 'a recorded plan skips the gate');
-  assert.equal(goals.calls.create.length, 1, 'standard/deep still gets a goal');
+  assert.equal(planMode.calls.length, 1, 'an unapproved plan still gets the gate');
+  assert.equal(goals.calls.create.length, 0, 'no goal before plan approval');
+  await board.runTool({ action: 'record_plan', id: planned.task.id, plan: '# Plan', approved: true });
+  assert.equal(goals.calls.create.length, 1, 'standard/deep gets a goal after approval');
   await board.handleRpc('recordTest', { id: planned.task.id, result: 'pass', kind: 'automated', note: 'tests' });
   await board.handleRpc('updateTask', { id: planned.task.id, patch: { status: 'done' } });
   assert.equal(goals.calls.complete.length, 1);
@@ -8943,22 +8979,58 @@ test('board: planTask plans an existing linked chat and ensures a goal', async (
   assert.equal(result.sessionId, 'session-old');
   assert.equal(planMode.calls.length, 1);
   assert.match(controller.calls.prompt[0].content[0].text, /Plan this task before code/u);
+  assert.equal(goals.calls.create.length, 0, 'no goal before plan approval');
+  await board.runTool({ action: 'record_plan', id: created.task.id, plan: '# Old plan', approved: true });
   assert.equal(goals.calls.create.length, 1);
 });
 
 
-test('board: plan-mode and goal failures are reported without blocking the brief', async () => {
+test('board: plan-mode failure is reported without blocking the brief', async () => {
   const planMode = { set() { throw new Error('plan unavailable'); } };
-  const goals = { get() { return undefined; }, create() { throw new Error('goal unavailable'); }, complete() { return undefined; } };
   const agent = { ctx: {} };
   const controller = makeChatController({ sessionId: 'session-fail' });
-  const board = makeBoard({ store: memoryStore(), sessionController: controller, sessions: { get: () => agent }, planMode, goals });
+  const board = makeBoard({ store: memoryStore(), sessionController: controller, sessions: { get: () => agent }, planMode });
   const created = await board.handleRpc('createTask', { title: 'Failures' });
   const started = await board.handleRpc('startSession', { id: created.task.id });
   assert.equal(started.planModeFailed, true);
-  assert.equal(started.goalFailed, true);
+  assert.equal(started.goalFailed, undefined, 'no goal is attempted before approval');
   assert.equal(controller.calls.prompt.length, 1, 'the brief is still delivered');
   assert.match(controller.calls.prompt[0].content[0].text, /Plan gate:/u);
+});
+
+test('board: goal failure is reported after an approved plan', async () => {
+  const planMode = makePlanModeService();
+  const goals = { get() { return undefined; }, create() { throw new Error('goal unavailable'); }, complete() { return undefined; } };
+  const agent = { ctx: {} };
+  const controller = makeChatController({ sessionId: 'session-goal-fail' });
+  const board = makeBoard({ store: memoryStore(), sessionController: controller, sessions: { get: () => agent }, planMode, goals });
+  const created = await board.handleRpc('createTask', { title: 'Goal failure' });
+  await board.handleRpc('updateTask', { id: created.task.id, patch: { plan: '# Plan' } });
+  await board.handleRpc('updateTask', { id: created.task.id, patch: { planApproved: true } });
+  const started = await board.handleRpc('startSession', { id: created.task.id });
+  assert.equal(started.planModeFailed, undefined);
+  assert.equal(started.goalFailed, true);
+  assert.equal(planMode.calls.length, 0, 'an approved plan skips the plan gate');
+  assert.equal(controller.calls.prompt.length, 1);
+});
+
+test('board: continue_chat ensures a goal for an approved plan', async () => {
+  const goals = makeGoalService();
+  const agent = { ctx: {} };
+  const board = makeBoard({
+    store: memoryStore(),
+    sessionController: makeChatController({ sessionId: 'session-continue' }),
+    sessions: { get: () => agent },
+    goals,
+  });
+  const created = await board.handleRpc('createTask', { title: 'Continue goal' });
+  await board.handleRpc('updateTask', { id: created.task.id, patch: { plan: '# Plan' } });
+  await board.handleRpc('updateTask', { id: created.task.id, patch: { planApproved: true } });
+  await board.handleRpc('linkSession', { id: created.task.id, sessionId: 'session-continue' });
+  const result = await board.handleRpc('continueSession', { id: created.task.id, sessionId: 'session-continue' });
+  assert.equal(result.alreadyLinked, true);
+  assert.equal(result.goalFailed, undefined);
+  assert.equal(goals.calls.create.length, 1);
 });
 
 test('board: planTask needs a live linked agent', async () => {

@@ -94,7 +94,7 @@ const OUTLINE_ENTRY_LIMIT = 40;
 const OUTLINE_FILE_BYTES = 2048;
 const OUTLINE_FILE_CHARS = 1500;
 const OUTLINE_FILES = ['README.md', 'README', 'AGENTS.md'];
-const PATCH_KEYS = ['title', 'notes', 'description', 'plan', 'status', 'priority', 'dueAt', 'workflow', 'lane', 'mergeGroup'];
+const PATCH_KEYS = ['title', 'notes', 'description', 'plan', 'planApproved', 'status', 'priority', 'dueAt', 'workflow', 'lane', 'mergeGroup'];
 const SETTINGS_KEYS = ['autoIssues', 'autoCiTasks', 'wipLimit', 'weeklyDigest', 'autoSummary', 'verdictGate', 'guardGate', 'worktreeChats', 'teamworkChats', 'autoComputerUse'];
 const LIST_LIMIT_DEFAULT = 50;
 const LIST_LIMIT_MAX = 200;
@@ -876,6 +876,7 @@ export function createBoard({
       notes: task.notes,
       description: typeof task.description === 'string' && task.description !== '' ? task.description : null,
       plan: typeof task.plan === 'string' && task.plan !== '' ? task.plan : null,
+      planApproved: task.planApproved === true,
       goal: publicGoal(task),
       workLog: publicWorkLog(task.workLog),
       status: task.status,
@@ -1246,6 +1247,7 @@ export function createBoard({
   async function applyTaskUpdate(state, id, patch, options = {}) {
     const task = findTaskById(state, id);
     const previousStatus = task.status;
+    const previousPlanApproved = task.planApproved === true;
     const before = state.revision;
     const updated = updateTask(state, id, patch, {
       now: nowIso(),
@@ -1255,6 +1257,12 @@ export function createBoard({
     if (state.revision !== before) {
       await persist(state);
       queueIssueTransition(id, previousStatus, updated.status);
+      if (previousPlanApproved !== true && updated.planApproved === true && typeof updated.sessionId === 'string') {
+        // The loop starts only after the plan is explicitly approved; before
+        // that the brief gate, not the goal driver, owns the turn.
+        const goalFailed = await ensureGoalForTask(updated, updated.sessionId);
+        if (goalFailed) log(`task-board: task ${id} plan approved but the goal could not be created`);
+      }
       if (previousStatus !== 'done' && updated.status === 'done') {
         queueSummary(id);
         // The goal is the continuation contract; a completed task implies the
@@ -1526,7 +1534,7 @@ export function createBoard({
     const id = typeof task?.id === 'string' ? task.id : '';
     const title = typeof task?.title === 'string' ? task.title : '';
     return clampText(
-      `Complete task board task ${id} "${title}". Read the approved plan and DoD from the task board (task_board action "get_task"). Follow the Plan Gate: do not edit before approval. Run the full test command in the plan's Tests. Do not mark this goal complete; the task board completes it when the task is done with a passing test, complete DoD and verdict/guard.`,
+      `Complete task board task ${id} "${title}". Read the approved plan and DoD from the task board (task_board action "get_task"). The plan is approved; do not open a new plan gate. Run the full test command in the plan's Tests. IMPORTANT: do not call update_goal complete; the task board completes this goal when the task is done with a passing test, complete DoD and verdict/guard. If work is complete, call task_board action "update" status done instead.`,
       MAX_GOAL_OBJECTIVE,
     );
   }
@@ -1538,6 +1546,8 @@ export function createBoard({
    */
   async function ensureGoalForTask(task, sessionId) {
     if (task === null || task === undefined || task.status === 'done' || task.workflow === 'quick') return false;
+    // The plan is the approval contract: no automatic loop until it is approved.
+    if (task.planApproved !== true) return false;
     const service = currentGoals();
     if (service === null || typeof service.create !== 'function' || typeof service.get !== 'function') return false;
     try {
@@ -1646,7 +1656,7 @@ export function createBoard({
     // quick is the explicit opt-out and a recorded plan needs no re-plan.
     let planModeFailed = false;
     let planModeError = null;
-    const needsPlanGate = task.workflow !== 'quick' && (typeof task.plan !== 'string' || task.plan.trim() === '');
+    const needsPlanGate = task.workflow !== 'quick' && task.planApproved !== true;
     if (needsPlanGate) {
       try {
         const agent = sessions !== null && typeof sessions.get === 'function' ? sessions.get(sessionId) : null;
@@ -1948,10 +1958,12 @@ export function createBoard({
       // Re-clicking Continue on an already-linked chat still applies the
       // setting: the toggle may have been off when that chat was started.
       const teamworkApplied = teamworkOn ? await applyTaskTeamwork(state, sessionId) : false;
+      const goalFailed = await ensureGoalForTask(task, sessionId);
       return {
         sessionId,
         alreadyLinked: true,
         ...(teamworkOn && !teamworkApplied ? { teamworkFailed: true } : {}),
+        ...(goalFailed ? { goalFailed: true } : {}),
       };
     }
     const listed = await sessionsListRpc({}, signal);
@@ -2006,11 +2018,13 @@ export function createBoard({
       teamworkApplied = await applyTaskTeamwork(state, sessionId);
     }
     const teamworkFailed = teamworkOn && !teamworkApplied;
+    const goalFailed = promptFailed ? false : await ensureGoalForTask(task, sessionId);
     return {
       sessionId,
       promptFailed,
       ...(promptError === undefined ? {} : { promptError }),
       ...(teamworkFailed ? { teamworkFailed: true } : {}),
+      ...(goalFailed ? { goalFailed: true } : {}),
       movedFrom,
     };
   }
@@ -3036,7 +3050,14 @@ export function createBoard({
     if (typeof args.plan !== 'string') {
       throw new BoardError('invalid_plan', 'record_plan requires a plan string');
     }
-    const task = await applyTaskUpdate(state, id, { plan: args.plan });
+    const patch = { plan: args.plan };
+    if (Object.hasOwn(args, 'approved')) {
+      if (typeof args.approved !== 'boolean') {
+        throw new BoardError('invalid_plan_approval', 'approved must be a boolean');
+      }
+      patch.planApproved = args.approved;
+    }
+    const task = await applyTaskUpdate(state, id, patch);
     return { action: 'record_plan', task: publicTask(state, task, workspaces()) };
   }
 

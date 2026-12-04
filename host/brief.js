@@ -127,13 +127,16 @@ function safeBlock(value, max) {
   return text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text;
 }
 
-/** The plan-first instruction, scaled by workflow and existing plan. */
-function planGateText(workflow, hasPlan) {
+/** The plan-first instruction, scaled by workflow, plan presence and approval. */
+function planGateText(workflow, hasPlan, approved) {
   if (workflow === 'quick') {
     return 'Quick plan: call task_board action "record_plan" with 3 bullets (goal, change, verify), then proceed.';
   }
-  if (hasPlan) return '';
-  return 'Plan gate: this task must be planned before code. If plan mode is active: explore first, call exit_plan_mode with the plan, and do not edit until approved. If plan mode is not active: call task_board action "record_plan" with the plan and STOP; ask the user to approve; do not edit until they reply. After approval: call record_plan with the approved plan, then follow the workflow playbook.';
+  if (hasPlan && approved) return '';
+  if (hasPlan) {
+    return 'Plan gate: a plan is recorded but NOT approved. Do not edit. Ask the user to approve it; after approval call task_board action "record_plan" with the same plan and approved:true. The task board then arms the goal; work only after that.';
+  }
+  return 'Plan gate: this task must be planned before code. If plan mode is active: explore first, call exit_plan_mode with the plan, and do not edit until approved. If plan mode is not active: call task_board action "record_plan" with the plan and STOP; ask the user to approve; do not edit until they reply. After approval: call record_plan with the approved plan and approved:true; the task board arms the goal; then follow the workflow playbook.';
 }
 
 /** Render the bounded Definition-of-Done checklist for the brief. */
@@ -254,8 +257,12 @@ export function buildTaskBrief({ task, project, worktree, state } = {}) {
     ? null
     : safeLine(`Isolation: worktree ${isolationPath} on branch ${isolationBranch}`, MAX_BRIEF_ISOLATION);
   const hasPlan = typeof source.plan === 'string' && source.plan.trim() !== '';
+  const planApproved = source.planApproved === true;
   const planText = hasPlan ? safeBlock(source.plan, MAX_BRIEF_PLAN) : '';
-  const planGate = safeLine(planGateText(workflow, hasPlan), MAX_BRIEF_PLAN_GATE);
+  const planGate = safeLine(planGateText(workflow, hasPlan, planApproved), MAX_BRIEF_PLAN_GATE);
+  const planLabel = planApproved
+    ? 'Plan (approved; follow it and update at checkpoints):'
+    : 'Plan (recorded but NOT approved; do not edit until approval):';
   const dodLines = dodBlock(source.dod, MAX_BRIEF_DOD);
   const workLog = recentWorkLog(source.workLog);
   // `newest last` matches the stored order; the hint keeps a new chat from
@@ -270,7 +277,7 @@ export function buildTaskBrief({ task, project, worktree, state } = {}) {
     `Project: ${projectTitle} (${projectPath})`,
     ...(isolation === null ? [] : [isolation]),
     ...(planGate === '' ? [] : [planGate, '']),
-    ...(planText === '' ? [] : ['Plan (recorded; follow it and update at checkpoints):', planText, '']),
+    ...(planText === '' ? [] : [planLabel, planText, '']),
     ...dodLines,
     '',
     `Notes: ${notes}`,

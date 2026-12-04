@@ -541,13 +541,19 @@ window.__ModuleLoader__.load({
       detailsFailed: 'Could not save the details',
       // Plan gate keys: the approved markdown plan and the per-session goal.
       plan: 'Plan',
-      planHint: 'Approved markdown plan for this task; the task chat plans before code.',
-      planEmpty: 'No plan yet. Start a plan-mode chat, or write the plan here.',
+      planHint: 'Markdown plan for this task; the chat plans before code and approval arms the goal.',
+      planEmpty: 'No plan yet. Start a plan chat, or write the plan here.',
       planSave: 'Save plan',
       planClear: 'Clear',
       planSaving: 'Saving…',
       planFailed: 'Could not save the plan',
       planChip: 'Plan',
+      planApproved: 'Plan approved',
+      planPending: 'Pending approval',
+      planApprovedChip: 'Plan ✓',
+      planApprovedHint: 'The plan is approved; the task goal can now run.',
+      planApprove: 'Approve plan',
+      planApproveHint: 'Approve the recorded plan; this arms the task goal.',
       goalChipActive: 'Goal',
       goalChipPaused: 'Goal paused',
       goalChipBlocked: 'Goal blocked',
@@ -965,13 +971,19 @@ window.__ModuleLoader__.load({
       detailsFailed: 'Не удалось сохранить детали',
       // Plan gate: утверждённый план в markdown и цель на сессию задачи.
       plan: 'План',
-      planHint: 'Утверждённый план задачи в markdown; чат задачи планирует до кода.',
+      planHint: 'План задачи в markdown; чат планирует до кода, утверждение включает цель.',
       planEmpty: 'Плана пока нет. Запустите чат планирования или запишите план здесь.',
       planSave: 'Сохранить план',
       planClear: 'Очистить',
       planSaving: 'Сохраняем…',
       planFailed: 'Не удалось сохранить план',
       planChip: 'План',
+      planApproved: 'План утверждён',
+      planPending: 'Ждёт утверждения',
+      planApprovedChip: 'План ✓',
+      planApprovedHint: 'План утверждён; цель задачи может работать.',
+      planApprove: 'Утвердить план',
+      planApproveHint: 'Утвердить записанный план — это включит цель задачи.',
       goalChipActive: 'Цель',
       goalChipPaused: 'Цель на паузе',
       goalChipBlocked: 'Цель заблокирована',
@@ -3316,6 +3328,21 @@ window.__ModuleLoader__.load({
         }
       }, [patchTask, t]);
 
+      // Plan gate: approval is a separate, deliberate action. Saving a plan
+      // resets approval in the host; the user approves the refreshed plan here.
+      const approveTaskPlan = React.useCallback(async (id) => {
+        if (!aliveRef.current || typeof id !== 'string' || id === '') {
+          return { ok: false, message: t('planFailed') };
+        }
+        try {
+          const ok = await patchTask(id, { planApproved: true }, { onError: () => true });
+          if (!aliveRef.current) return { ok: false, aborted: true };
+          return ok ? { ok: true } : { ok: false, message: t('planFailed') };
+        } catch (error) {
+          return { ok: false, message: t('planFailed') };
+        }
+      }, [patchTask, t]);
+
       // P2: the row chip cycles quick -> standard -> deep; patchTask applies the
       // new mode locally before the mutation and refreshes after it.
       const cycleTaskWorkflow = React.useCallback(async (task) => {
@@ -3547,6 +3574,7 @@ window.__ModuleLoader__.load({
         setTaskMergeGroup,
         saveTaskDetails,
         saveTaskPlan,
+        approveTaskPlan,
         planTask,
         generateTaskSummary,
         generateTaskDescription,
@@ -4534,7 +4562,7 @@ window.__ModuleLoader__.load({
         onRename, onDelete, onStartChat, onOpenChat, onContinueChat, onRecordTest,
         onSyncIssue, onMarkDoneAnyway, onSaveDod, onDueChange, onGenerateSummary,
         onGenerateDescription, onAppendWorkLog, onMergeReadiness, onSetMergeGroup,
-        onSaveDetails, onSavePlan, onPlanTask, planningTask,
+        onSaveDetails, onSavePlan, onApprovePlan, onPlanTask, planningTask,
       } = props;
       const [editing, setEditing] = React.useState(false);
       const [draft, setDraft] = React.useState(task.title);
@@ -4665,6 +4693,7 @@ window.__ModuleLoader__.load({
       // host-recorded; a malformed value renders nothing, never a broken chip.
       const plan = normalizePlan(task.plan);
       const hasPlan = plan !== null;
+      const planApproved = plan !== null && task.planApproved === true;
       const goal = normalizeGoal(task.goal);
       const goalLabel = goal === null ? '' : t(GOAL_PHASE_KEYS[goal.phase]);
       const planTaskBusy = planningTask !== null;
@@ -4821,6 +4850,26 @@ window.__ModuleLoader__.load({
       // Plan gate: one plan-mode start per row click. The page resolves with
       // an outcome instead of throwing; a refusal keeps the panel open with
       // the reason inline, and the button disables while any start runs.
+      const startApprovePlan = () => {
+        if (!hasPlan || planApproved || planTaskBusy) return;
+        setPlanTaskError('');
+        let pending;
+        try {
+          pending = onApprovePlan(task.id);
+        } catch (error) {
+          pending = Promise.resolve({ ok: false, message: t('planFailed') });
+        }
+        Promise.resolve(pending).then((result) => {
+          if (!mountedRef.current) return;
+          if (result && result.ok === true) return;
+          if (result && (result.aborted === true || result.busy === true)) return;
+          setPlanTaskError(result && typeof result.message === 'string' && result.message !== ''
+            ? result.message
+            : t('planFailed'));
+        }, () => {
+          if (mountedRef.current) setPlanTaskError(t('planFailed'));
+        });
+      };
       const startPlanTask = () => {
         if (planTaskBusy) return;
         setPlanTaskError('');
@@ -5211,10 +5260,11 @@ window.__ModuleLoader__.load({
       if (hasPlan) {
         meta.push(h('span', {
           key: 'plan',
-          className: 'tb-plan-chip',
-          'aria-label': t('plan'),
-          title: t('planHint'),
-        }, t('planChip')));
+          className: planApproved ? 'tb-plan-chip tb-plan-chip-approved' : 'tb-plan-chip',
+          'data-approved': planApproved ? 'true' : undefined,
+          'aria-label': planApproved ? t('planApproved') : t('plan'),
+          title: planApproved ? t('planApprovedHint') : t('planHint'),
+        }, planApproved ? t('planApprovedChip') : t('planChip')));
       }
       if (goal !== null) {
         meta.push(h('span', {
@@ -5630,6 +5680,7 @@ window.__ModuleLoader__.load({
             t,
             taskId: task.id,
             plan: plan === null ? '' : plan,
+            approved: planApproved,
             onSavePlan,
             onClose: () => setPlanOpen(false),
           }) : null,
@@ -5649,6 +5700,14 @@ window.__ModuleLoader__.load({
                 title: t('planHint'),
                 onClick: () => setPlanOpen(true),
               }, t('plan')),
+              hasPlan && !planApproved ? h('button', {
+                key: 'approve-plan',
+                type: 'button',
+                className: 'tb-btn tb-btn-sm tb-btn-primary',
+                title: t('planApproveHint'),
+                disabled: planTaskBusy,
+                onClick: startApprovePlan,
+              }, t('planApprove')) : null,
               h('button', {
                 key: 'plan-task',
                 type: 'button',
@@ -6015,7 +6074,7 @@ window.__ModuleLoader__.load({
     // the context panel. It deliberately reuses the details editor's styles
     // and pattern: the snapshot is the truth and a save is the only write.
     function PlanEditor(props) {
-      const { t, taskId, plan, onSavePlan, onClose } = props;
+      const { t, taskId, plan, approved, onSavePlan, onClose } = props;
       const [draft, setDraft] = React.useState(plan);
       const [saving, setSaving] = React.useState(false);
       const [error, setError] = React.useState('');
@@ -6075,6 +6134,10 @@ window.__ModuleLoader__.load({
       }, [
         h('div', { key: 'head', className: 'tb-details-head' }, [
           h('span', { key: 'title', className: 'tb-details-heading' }, t('plan')),
+          h('span', {
+            key: 'state',
+            className: approved ? 'tb-plan-state tb-plan-state-approved' : 'tb-plan-state',
+          }, approved ? t('planApproved') : t('planPending')),
           h('button', {
             key: 'close',
             type: 'button',
@@ -7518,6 +7581,7 @@ window.__ModuleLoader__.load({
           onSetMergeGroup: (id, value) => board.setTaskMergeGroup(id, value),
           onSaveDetails: (id, value) => board.saveTaskDetails(id, value),
           onSavePlan: (id, value) => board.saveTaskPlan(id, value),
+          onApprovePlan: (id) => board.approveTaskPlan(id),
           onPlanTask: (id) => board.planTask(id),
           planningTask: board.planningTask,
           onToggleDone: (item) => board.attemptDone(item),
@@ -8290,6 +8354,9 @@ button.tb-group-head:focus-visible{outline:2px solid var(--dsw-alias-brand-prima
 .tb-dod-chip:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
 .tb-dod-chip[data-complete="true"]{color:var(--dsw-alias-state-success-primary);border-color:var(--dsw-alias-state-success-primary)}
 .tb-plan-chip{flex:none;font:inherit;font-size:10px;line-height:16px;padding:0 6px;border-radius:999px;border:1px solid var(--dsw-alias-brand-primary);background:none;color:var(--dsw-alias-brand-primary);white-space:nowrap}
+.tb-plan-chip[data-approved="true"]{border-style:solid}
+.tb-plan-state{flex:none;font-size:10px;line-height:16px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.tb-plan-state-approved{color:var(--dsw-alias-brand-primary)}
 .tb-goal-chip{display:inline-flex;align-items:center;gap:4px;flex:none;font:inherit;font-size:10px;line-height:16px;padding:0 6px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:none;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .tb-goal-chip[data-phase="active"]{color:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary)}
 .tb-goal-chip[data-phase="complete"]{color:var(--dsw-alias-state-success-primary);border-color:var(--dsw-alias-state-success-primary)}

@@ -84,6 +84,10 @@ export const TASK_BOARD_PARAMETERS = {
       maxLength: MAX_PLAN,
       description: `Approved task plan: markdown, at most ${MAX_PLAN} characters; an empty string clears it (record_plan).`,
     },
+    approved: {
+      type: 'boolean',
+      description: 'record_plan only: true after the user explicitly approves the plan; false resets approval. Approval arms the task goal and allows code; never self-approve.',
+    },
     status: {
       type: 'string',
       enum: ['todo', 'doing', 'done'],
@@ -397,16 +401,15 @@ function renderPlanRecorded(value) {
   const task = isRecord(value.task) ? value.task : {};
   const plan = typeof task.plan === 'string' ? task.plan : '';
   const title = oneLine(task.title ?? '');
-  return plan === ''
-    ? `Plan cleared for: ${title}`
-    : `Plan recorded (${plan.length} chars) for: ${title}`;
+  if (plan === '') return `Plan cleared for: ${title}`;
+  return `Plan ${task.planApproved === true ? 'approved' : 'recorded, pending approval'} (${plan.length} chars) for: ${title}`;
 }
 
 function renderTaskDetail(task) {
   if (!isRecord(task)) return 'Task not found.';
   const lines = [describeTask(task)];
   if (typeof task.plan === 'string' && task.plan !== '') {
-    lines.push('Plan:', task.plan);
+    lines.push(`Plan approval: ${task.planApproved === true ? 'approved' : 'pending'}`, 'Plan:', task.plan);
   } else {
     lines.push('Plan: not recorded.');
   }

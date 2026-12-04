@@ -1120,6 +1120,7 @@ function normalizeTask(raw) {
     : null;
   const reopenedCount = Number.isInteger(raw.reopenedCount) && raw.reopenedCount >= 0 ? raw.reopenedCount : 0;
   const isolationFields = normalizeIsolationFields(raw);
+  const plan = normalizePlan(raw.plan);
   return {
     id: raw.id,
     projectId: typeof raw.projectId === 'string' && raw.projectId !== '' ? raw.projectId : INBOX_ID,
@@ -1127,7 +1128,8 @@ function normalizeTask(raw) {
     title,
     notes: typeof raw.notes === 'string' ? clampText(raw.notes, MAX_NOTES) : '',
     description: normalizeDescription(raw.description),
-    plan: normalizePlan(raw.plan),
+    plan,
+    planApproved: plan !== null && raw.planApproved === true,
     workLog: normalizeWorkLog(raw.workLog),
     status,
     priority: PRIORITIES.includes(raw.priority) ? raw.priority : 'normal',
@@ -1317,6 +1319,7 @@ export function createTask(state, input, options = {}) {
     notes,
     description: validateDescription(input?.description),
     plan: validatePlan(input?.plan),
+    planApproved: false,
     workLog: [],
     status,
     priority,
@@ -1508,7 +1511,21 @@ export function updateTask(state, id, patch, options = {}) {
   }
   if (Object.hasOwn(source, 'plan')) {
     const plan = validatePlan(source.plan);
-    if (plan !== task.plan) next.plan = plan;
+    if (plan !== task.plan) {
+      next.plan = plan;
+      // Any plan edit invalidates a previous approval; approve again explicitly.
+      next.planApproved = false;
+    }
+  }
+  if (Object.hasOwn(source, 'planApproved')) {
+    if (typeof source.planApproved !== 'boolean') {
+      throw new BoardError('invalid_plan_approval', 'planApproved must be a boolean');
+    }
+    const plan = Object.hasOwn(next, 'plan') ? next.plan : task.plan;
+    if (source.planApproved && plan === null) {
+      throw new BoardError('invalid_plan_approval', 'A plan must be recorded before it can be approved');
+    }
+    if (source.planApproved !== (task.planApproved === true)) next.planApproved = source.planApproved;
   }
   if (Object.hasOwn(source, 'priority')) {
     const priority = validatePriority(source.priority, task.priority);
@@ -2206,6 +2223,7 @@ export function buildSnapshot(state, workspaces, extras = {}) {
       notes: task.notes,
       description: typeof task.description === 'string' && task.description !== '' ? task.description : null,
       plan: typeof task.plan === 'string' && task.plan !== '' ? task.plan : null,
+      planApproved: task.planApproved === true,
       workLog: publicWorkLog(task.workLog),
       status: task.status,
       priority: task.priority,
@@ -2533,9 +2551,14 @@ export function buildSessionContext(task, project = null) {
   const lane = LANES.includes(task.lane) ? task.lane : DEFAULT_LANE;
   const projectTitle = contextValue(project?.title, MAX_CONTEXT_PROJECT) || UNKNOWN_PROJECT_TITLE;
   const verification = contextVerification(task.lastTest);
-  const planText = typeof task.plan === 'string' && task.plan.trim() !== ''
+  const planApproved = task.planApproved === true;
+  const hasPlan = typeof task.plan === 'string' && task.plan.trim() !== '';
+  const planText = hasPlan
     ? contextValue(task.plan, MAX_CONTEXT_PLAN)
-    : 'not recorded — record one before editing';
+    : 'not recorded — plan gate before code';
+  const planHeader = !hasPlan
+    ? 'Plan'
+    : planApproved ? 'Plan (approved; follow it)' : 'Plan (recorded but NOT approved; do not edit until approval)';
   const dodItems = Array.isArray(task.dod) ? task.dod.filter(item => isRecord(item) && typeof item.text === 'string') : [];
   const dodDone = dodItems.filter(item => item.done === true).length;
   const dodNext = dodItems.filter(item => item.done !== true).slice(0, 3);
@@ -2551,7 +2574,7 @@ export function buildSessionContext(task, project = null) {
     `This chat session is linked to the task board task "${title}" (id: ${id}, status: ${status}, priority: ${priority}, lane: ${lane}) in project ${projectTitle}.`,
     `Workflow: ${workflow}. Follow the brief's playbook: read project instructions/skills first, smallest diff, verify on the real surface, record the test, keep output small. Lane guard: ${laneGuard(lane)}.`,
     `Last verification: ${verification}.`,
-    `Plan: ${planText}`,
+    `${planHeader}: ${planText}`,
     `DoD: ${contextValue(dodText, MAX_CONTEXT_DOD)}`,
     `Last checkpoint: ${lastCheckpoint}`,
     `Full plan: task_board action "get_task" id "${id}" when you need the complete text.`,
