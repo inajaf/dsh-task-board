@@ -4743,6 +4743,34 @@ test('board: syncIssues reconciles closed→done and reopened→doing, cached an
   assert.deepEqual(await offBoard.handleRpc('syncIssues', {}), { changed: true });
   assert.equal(offState.tasks[0].status, 'done');
 
+  // With the record gates on, a closed issue cannot close an unrecorded card:
+  // reconciliation goes through the same forced path, so the gate refuses it
+  // and the batch logs the refusal instead of marking the task done.
+  const gatedState = createEmptyState();
+  gatedState.settings.autoIssues = false;
+  setSettings(gatedState, { verdictGate: true, guardGate: true });
+  const gatedGithub = makeGithub({ available: true, getIssueState: () => ({ state: 'CLOSED' }) });
+  const gatedBoard = makeBoard({
+    store: memoryStore(gatedState),
+    workspaces: [{ id: 'w1', title: 'P', path: '/tmp/p' }],
+    github: gatedGithub,
+    now: () => LATER,
+  });
+  const gatedTask = (await gatedBoard.handleRpc('createTask', { title: 'Closed but unrecorded', projectId: 'w1' })).task;
+  setTaskIssue(gatedState, gatedTask.id, { status: 'open', number: 10 });
+  await gatedBoard.handleRpc('recordTest', { id: gatedTask.id, result: 'pass' });
+  assert.deepEqual(
+    await gatedBoard.handleRpc('syncIssues', {}),
+    { changed: false },
+    'the record gates refuse the issue-close force',
+  );
+  assert.equal(gatedState.tasks[0].status, 'todo', 'a refused reconciliation leaves the card open');
+  await gatedBoard.handleRpc('recordVerdict', { id: gatedTask.id, result: 'pass' });
+  await gatedBoard.handleRpc('recordGuard', { id: gatedTask.id, result: 'pass' });
+  assert.deepEqual(await gatedBoard.handleRpc('syncIssues', {}), { changed: true });
+  assert.equal(gatedState.tasks[0].status, 'done');
+  assert.equal(gatedState.tasks[0].doneOverride.reason, DONE_CLOSED_ON_GITHUB_REASON);
+
   // At most 20 issues are reconciled per call.
   const limitState = createEmptyState();
   limitState.settings.autoIssues = false;
@@ -6690,9 +6718,16 @@ test('state: verdictGate defaults off and refuses done without a passing verifie
   assert.equal(task.status, 'done');
   assert.equal(task.doneOverride, null);
 
-  // force still bypasses every gate and records the override.
+  // force waives the test and DoD gates but never the verifier record.
   const forced = createTask(board, { title: 'Forced work' }, { id: 'forced', now: ISO });
-  recordTaskTest(board, 'forced', { result: 'pass' }, { now: ISO });
+  assert.throws(
+    () => applyStatusChange(board, forced, 'done', { force: true, reason: 'shipped anyway', now: LATER }),
+    error => error.code === 'verdict_required',
+    'a forced done without the verifier record is refused',
+  );
+  assert.equal(forced.status, 'todo', 'a refused forced done leaves the task open');
+  recordTaskVerdict(board, 'forced', { result: 'pass' }, { now: LATER });
+  // No test is recorded on purpose: overriding a missing test is what force is for.
   applyStatusChange(board, forced, 'done', { force: true, reason: 'shipped anyway', now: LATER });
   assert.equal(forced.status, 'done');
   assert.deepEqual(forced.doneOverride, { at: LATER, reason: 'shipped anyway' });
@@ -6723,7 +6758,7 @@ test('state: verdictGate defaults off and refuses done without a passing verifie
   });
 
   // The same gate through the RPC: refused without a pass, allowed with one,
-  // and force still wins with a reason.
+  // and force is refused until the record exists.
   const rpcBoard = makeBoard({ store: memoryStore() });
   assert.deepEqual(
     await rpcBoard.handleRpc('setSettings', { verdictGate: true }),
@@ -6746,6 +6781,17 @@ test('state: verdictGate defaults off and refuses done without a passing verifie
 
   const rpcForced = (await rpcBoard.handleRpc('createTask', { title: 'RPC forced' })).task;
   await rpcBoard.handleRpc('recordTest', { id: rpcForced.id, result: 'pass' });
+  await assert.rejects(
+    rpcBoard.handleRpc('updateTask', {
+      id: rpcForced.id,
+      patch: { status: 'done' },
+      force: true,
+      reason: 'explicit override',
+    }),
+    error => error.code === 'verdict_required',
+    'the RPC force cannot skip the verifier record',
+  );
+  await rpcBoard.handleRpc('recordVerdict', { id: rpcForced.id, result: 'pass' });
   const forcedDone = await rpcBoard.handleRpc('updateTask', {
     id: rpcForced.id,
     patch: { status: 'done' },
@@ -7118,10 +7164,24 @@ test('state: guardGate defaults off and gates done after the verdict gate', asyn
   applyStatusChange(board, noGuard, 'done', { now: LATER });
   assert.equal(noGuard.status, 'done');
 
-  // force still bypasses both gates and records the override.
+  // force cannot manufacture either record: it escalates the two refusals and
+  // only then records the override.
   setSettings(board, { verdictGate: true, guardGate: true });
   const forced = createTask(board, { title: 'Forced through gates' }, { id: 'forced-gates', now: ISO });
   recordTaskTest(board, 'forced-gates', { result: 'pass' }, { now: ISO });
+  assert.throws(
+    () => applyStatusChange(board, forced, 'done', { force: true, reason: 'shipped anyway', now: LATER }),
+    error => error.code === 'verdict_required',
+    'force does not waive the verifier record',
+  );
+  recordTaskVerdict(board, 'forced-gates', { result: 'pass' }, { now: LATER });
+  assert.throws(
+    () => applyStatusChange(board, forced, 'done', { force: true, reason: 'shipped anyway', now: LATER }),
+    error => error.code === 'guard_required',
+    'force does not waive the lane guard',
+  );
+  assert.equal(forced.status, 'todo', 'both refusals leave the task open');
+  recordTaskGuard(board, 'forced-gates', { result: 'pass' }, { now: LATER });
   applyStatusChange(board, forced, 'done', { force: true, reason: 'shipped anyway', now: LATER });
   assert.equal(forced.status, 'done');
   assert.deepEqual(forced.doneOverride, { at: LATER, reason: 'shipped anyway' });

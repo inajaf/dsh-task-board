@@ -2623,8 +2623,9 @@ export function createBoard({
   /**
    * Two-way issue reconciliation (DESIGN-V3-P0 §P0.3): GitHub is authoritative
    * for the issue state, so a closed issue forces the task done (with the
-   * documented override reason) and a reopened issue moves a done task back to
-   * doing. The stored `issue.status` is left alone, and failures skip a task
+   * documented override reason); with a record gate on, the force is still
+   * refused while the card has no recorded review, and the batch logs it. A
+   * reopened issue moves a done task back to doing. The stored `issue.status` is left alone, and failures skip a task
    * silently. Never creates or closes an issue here.
    */
   async function syncIssuesRpc(signal) {
