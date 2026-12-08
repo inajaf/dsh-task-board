@@ -100,7 +100,10 @@ export const PROMPT_LIMIT = 2000;
 export const MAX_OVERRIDE_REASON = 300;
 /** A task created directly as done is a deliberate backfill, not a gated transition. */
 export const DONE_BACKFILL_REASON = 'backfilled on creation';
-/** Issue-state reconciliation uses the same forced path as other non-user transitions. */
+/**
+ * Issue-state reconciliation uses the same forced path as other non-user
+ * transitions, so with a record gate on an unrecorded card stays open.
+ */
 export const DONE_CLOSED_ON_GITHUB_REASON = 'closed on GitHub';
 export const MAX_SOURCE_REF = 300;
 export const MAX_SESSION_CONTEXT = 2800;
@@ -1409,6 +1412,30 @@ export function createTask(state, input, options = {}) {
   return task;
 }
 
+/**
+ * Refuse done while a record gate is on and its record is missing or failed.
+ * Both paths (normal and forced) call this one helper, so the two can never
+ * drift on which artifact they require or which code they report.
+ */
+function assertReviewRecords(task, settings) {
+  if (settings.verdictGate
+    && !(isRecord(task.verdict) && task.verdict.result === 'pass')) {
+    throw new BoardError(
+      'verdict_required',
+      'The verdict gate is on: an independent verifier must record a pass before this task is done',
+      { id: task.id },
+    );
+  }
+  if (settings.guardGate
+    && !(isRecord(task.guard) && task.guard.result === 'pass')) {
+    throw new BoardError(
+      'guard_required',
+      'The guard gate is on: record a passing lane guard before this task is done',
+      { id: task.id },
+    );
+  }
+}
+
 /** Validate the reason attached to a forced done transition. */
 function validateOverrideReason(value) {
   if (typeof value !== 'string') {
@@ -1436,9 +1463,11 @@ function validateOverrideReason(value) {
  * - A `done` target needs `lastTest.result === 'pass'` FIRST, then a complete
  *   Definition-of-Done checklist, then (when the `verdictGate` setting is on) a
  *   recorded pass verdict from the independent verifier, then (when the
- *   `guardGate` setting is on) a recorded pass guard from the lane's checks,
- *   unless `force: true` plus a non-empty bounded `reason` records an explicit
- *   override.
+ *   `guardGate` setting is on) a recorded pass guard from the lane's checks.
+ *   `force: true` plus a non-empty bounded `reason` records an explicit
+ *   override of the test and DoD gates; it cannot override the verdict and
+ *   guard records, because those say work happened that a reason cannot make
+ *   true.
  * - A done → done call is a no-op and needs no gate.
  * - Entering done stamps `doneAt`; leaving done clears it and increments
  *   `reopenedCount`.
@@ -1472,8 +1501,12 @@ export function applyStatusChange(state, task, status, options = {}) {
     }
   }
   if (next === 'done') {
+    const settings = normalizeSettings(state.settings);
     if (force) {
       const reason = validateOverrideReason(options.reason);
+      // The verifier and guard records are evidence, not a permission: force
+      // accepts a missing test or an open DoD, never a review nobody did.
+      assertReviewRecords(task, settings);
       task.status = 'done';
       task.doneOverride = { at: now, reason };
     } else {
@@ -1493,27 +1526,9 @@ export function applyStatusChange(state, task, status, options = {}) {
           { id: task.id, open, total: dod.length },
         );
       }
-      // The verifier and guard gates are additive to the test and DoD gates;
-      // `force` above bypasses all of them and records the override, as it
-      // always has. The order is deliberate: a task that never ran its tests
-      // reports that first, then the DoD, then the reviewer, then the guard.
-      const settings = normalizeSettings(state.settings);
-      if (settings.verdictGate
-        && !(isRecord(task.verdict) && task.verdict.result === 'pass')) {
-        throw new BoardError(
-          'verdict_required',
-          'The verdict gate is on: an independent verifier must record a pass before this task is done',
-          { id: task.id },
-        );
-      }
-      if (settings.guardGate
-        && !(isRecord(task.guard) && task.guard.result === 'pass')) {
-        throw new BoardError(
-          'guard_required',
-          'The guard gate is on: record a passing lane guard before this task is done',
-          { id: task.id },
-        );
-      }
+      // The order is deliberate: a task that never ran its tests reports that
+      // first, then the DoD, then the reviewer, then the guard.
+      assertReviewRecords(task, settings);
       task.status = 'done';
       task.doneOverride = null;
     }
@@ -2642,7 +2657,7 @@ export function buildSessionContext(task, project = null) {
     'Set the task to "done" with task_board action "update" only when the work is complete and the verification passed; otherwise keep it "doing" and state clearly what remains.',
     'If the verdict gate is on, an independent verifier (never the author) records action "record_verdict" with result "pass" | "fail".',
     'After the lane checks, record action "record_guard" (result "pass" | "fail").',
-    'Marking done without a recorded pass requires an explicit override: force:true with a short reason. Do not invent a passing verification.',
+    'force:true with a short reason overrides a missing test or DoD, never the verdict or guard gates. Do not invent a passing verification.',
     'If you open a pull request, assign it to the authenticated GitHub user (resolve the login with `gh api user --jq .login`).',
     'Keep this task updated; the user watches it on their Task board.',
   ];
