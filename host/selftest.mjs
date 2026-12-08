@@ -20,6 +20,7 @@ import {
   ANALYSIS_SYSTEM_PROMPT,
   MAX_PROMPT_DONE,
   MAX_PROMPT_SUGGESTIONS,
+  applyReleaseCommitGate,
   buildAnalysisPrompt,
   isDuplicateSuggestion,
   normalizeSuggestionTitle,
@@ -32,7 +33,7 @@ import {
   buildDescriptionPrompt,
   cleanDescriptionText,
 } from './description.js';
-import { MAX_GIT_ACTIVITY, clampGitLine, formatGitActivity, readGitActivity } from './git.js';
+import { MAX_GIT_ACTIVITY, clampGitLine, formatGitActivity, readCommitReachability, readGitActivity } from './git.js';
 import {
   MAX_SUMMARY_ITEM,
   MAX_SUMMARY_PROMPT,
@@ -116,6 +117,7 @@ import {
   setTaskIssue,
   triageLane,
   updateTask,
+  validateCommit,
 } from './state.js';
 import { TASK_BOARD_DESCRIPTION, TASK_BOARD_TOOL_ACTIONS, createTaskBoardTool, renderToolResult } from './tool.js';
 import { createAttachmentUpload } from './upload.js';
@@ -9043,6 +9045,155 @@ test('board: planTask needs a live linked agent', async () => {
   const created = await board.handleRpc('createTask', { title: 'Cold chat' });
   await board.handleRpc('linkSession', { id: created.task.id, sessionId: 'session-cold' });
   await assert.rejects(board.handleRpc('planTask', { id: created.task.id }), error => error.code === 'chat_not_live');
+});
+
+// ---------------------------------------------------------------------------
+// release commit gate
+// ---------------------------------------------------------------------------
+
+test('state: a landed commit is validated, normalized and cleared on reopen', () => {
+  const board = createEmptyState();
+  const task = createTask(board, { title: 'Landed work' }, { id: 'landed', now: ISO });
+  assert.equal(task.commit, null, 'a new task names no landed commit');
+
+  updateTask(board, 'landed', { commit: '  ABCDEF1 ' }, { now: ISO });
+  assert.equal(task.commit, 'abcdef1');
+  updateTask(board, 'landed', { commit: '' }, { now: ISO });
+  assert.equal(task.commit, null);
+
+  assert.equal(validateCommit('abc1234'), 'abc1234');
+  assert.equal(validateCommit(null), null);
+  assert.throws(() => validateCommit('xyz'), error => error.code === 'invalid_commit');
+  assert.throws(() => validateCommit(42), error => error.code === 'invalid_commit');
+
+  const done = createTask(board, { title: 'Done work', status: 'done' }, { id: 'done-work', now: ISO });
+  updateTask(board, 'done-work', { commit: 'abcdef2' }, { now: ISO });
+  applyStatusChange(board, done, 'doing', { now: LATER });
+  assert.equal(done.commit, null, 'reopening invalidates the previous completion\'s landing evidence');
+});
+
+test('board: update accepts the landed commit and get_task exposes it', async () => {
+  const board = makeBoard({ store: memoryStore() });
+  const created = await board.handleRpc('createTask', { title: 'Commit field' });
+  const updated = await board.runTool({ action: 'update', id: created.task.id, commit: 'ABCDEF1' });
+  assert.equal(updated.task.commit, 'abcdef1');
+  const fetched = await board.runTool({ action: 'get_task', id: created.task.id });
+  assert.equal(fetched.task.commit, 'abcdef1');
+  await assert.rejects(
+    board.runTool({ action: 'update', id: created.task.id, commit: 'not-a-sha' }),
+    error => error.code === 'invalid_commit',
+  );
+});
+
+test('git: readCommitReachability reads origin/main ancestry without fetching', async () => {
+  await withTempDir(async directory => {
+    const repo = await makeGitRepository(join(directory, 'reach'));
+    const landed = (await runGit(repo, ['rev-parse', 'HEAD'])).trim();
+    await runGit(repo, ['update-ref', 'refs/remotes/origin/main', landed]);
+    await writeFile(join(repo, 'second.txt'), 'second\n', 'utf8');
+    await runGit(repo, ['add', '.']);
+    await runGit(repo, ['commit', '-qm', 'not landed', '--no-gpg-sign']);
+    const unlanded = (await runGit(repo, ['rev-parse', 'HEAD'])).trim();
+
+    const result = await readCommitReachability(repo, [landed, unlanded, 'deadbeef']);
+    assert.equal(result.originMain, true);
+    assert.deepEqual(result.reachable, [landed]);
+    assert.deepEqual(result.notOnMain, [unlanded]);
+    assert.deepEqual(result.unknown, ['deadbeef']);
+
+    const noOrigin = await makeGitRepository(join(directory, 'no-origin'));
+    const orphan = (await runGit(noOrigin, ['rev-parse', 'HEAD'])).trim();
+    const missing = await readCommitReachability(noOrigin, [orphan]);
+    assert.equal(missing.originMain, false);
+    assert.deepEqual(missing.unknown, [orphan]);
+    assert.deepEqual((await readCommitReachability(repo, [])).unknown, []);
+    assert.equal((await readCommitReachability(join(directory, 'nope'), [landed])).originMain, false);
+  });
+});
+
+test('analysis: the release commit gate forces not_ready and names blockers', () => {
+  const blocked = [
+    { id: 'a', title: 'Ship A', commit: null, code: 'commit_missing' },
+    { id: 'b', title: 'Ship B', commit: 'abcdef1234567890', code: 'commit_not_on_main' },
+    { id: 'c', title: 'Ship C', commit: null, code: 'commit_missing' },
+    { id: 'd', title: 'Ship D', commit: 'abcdef4', code: 'commit_unverified' },
+  ];
+  const prompt = buildAnalysisPrompt({
+    projectTitle: 'Release', projectPath: '/tmp/release', mode: 'release', tasks: [], doneTasks: [],
+    commitGate: { total: 2, checked: 2, blocked },
+  });
+  assert.match(prompt.user, /Release commit gate/);
+  assert.match(prompt.user, /2 no commit, 1 not on origin\/main, 1 unverifiable/);
+  assert.match(prompt.user, /Ship A \(commit_missing\)/);
+  assert.match(prompt.user, /Ship B \(commit_not_on_main, abcdef1\)/);
+
+  const parsed = {
+    summary: '**Verdict: READY.** Everything shipped. Verdict: READY again.',
+    verdict: 'ready',
+    items: [{ title: 'Polish', reason: 'x', priority: 'low', kind: 'improve' }],
+    parsed: true,
+  };
+  const gated = applyReleaseCommitGate(parsed, { total: 4, blocked });
+  assert.equal(gated.verdict, 'not_ready');
+  assert.match(gated.summary, /^Verdict: NOT READY\./);
+  assert.doesNotMatch(gated.summary, /Verdict:\s*READY/iu, 'a decorated READY claim is stripped from anywhere in the summary');
+  assert.match(gated.summary, /Everything shipped\./);
+  assert.equal(gated.items.length, 4);
+  assert.match(gated.items[0].title, /Ship A/);
+  assert.equal(gated.items[0].priority, 'high');
+  assert.equal(gated.items[3].title, 'Polish');
+  assert.equal(gated.releaseBlockers.length, 4, 'every blocked card is named, not only the item-list slice');
+  assert.deepEqual(gated.releaseBlockers.map(entry => entry.title), ['Ship A', 'Ship B', 'Ship C', 'Ship D']);
+  assert.deepEqual(gated.releaseBlockers.map(entry => entry.code), ['commit_missing', 'commit_not_on_main', 'commit_missing', 'commit_unverified']);
+
+  assert.equal(applyReleaseCommitGate(parsed, { total: 0, blocked: [] }), parsed);
+});
+
+test('board: release review is not_ready unless a done card names a commit on origin/main', async () => {
+  await withTempDir(async directory => {
+    const repo = await makeGitRepository(join(directory, 'release-project'));
+    const landed = (await runGit(repo, ['rev-parse', 'HEAD'])).trim();
+    await runGit(repo, ['update-ref', 'refs/remotes/origin/main', landed]);
+    await writeFile(join(repo, 'next.txt'), 'next\n', 'utf8');
+    await runGit(repo, ['add', '.']);
+    await runGit(repo, ['commit', '-qm', 'not landed', '--no-gpg-sign']);
+    const unlanded = (await runGit(repo, ['rev-parse', 'HEAD'])).trim();
+    const readyReply = '{"verdict":"ready","summary":"Verdict: READY. Everything shipped.","items":[]}';
+
+    const { llm } = makeLlm({ reply: readyReply });
+    const board = makeBoard({
+      store: memoryStore(),
+      workspaces: [{ id: 'w1', title: 'Release Project', path: repo }],
+      llm,
+      model: selection(),
+    });
+    const unmerged = await board.handleRpc('createTask', { title: 'Unmerged card', projectId: 'w1', status: 'done' });
+    await board.handleRpc('updateTask', { id: unmerged.task.id, patch: { commit: unlanded } });
+    const review = await board.handleRpc('analyze', { projectId: 'w1', mode: 'release' });
+    assert.equal(review.analysis.verdict, 'not_ready');
+    assert.match(review.analysis.summary, /Verdict: NOT READY/);
+    assert.match(review.analysis.summary, /not on origin\/main/);
+    assert.ok(review.analysis.items.some(item => /Unmerged card/.test(item.title)));
+    assert.equal(review.analysis.releaseBlockers.length, 1, 'the complete blocked list is returned with the review');
+    assert.match(review.analysis.releaseBlockers[0].title, /Unmerged card/);
+    assert.equal(review.analysis.releaseBlockers[0].code, 'commit_not_on_main');
+    const stored = (await board.handleRpc('snapshot', {})).analyses.find(entry => entry.id === review.analysis.id);
+    assert.equal(stored.releaseBlockers.length, 1, 'the blocked list survives normalisation and persistence');
+
+    const { llm: llm2 } = makeLlm({ reply: readyReply });
+    const clean = makeBoard({
+      store: memoryStore(),
+      workspaces: [{ id: 'w1', title: 'Release Project', path: repo }],
+      llm: llm2,
+      model: selection(),
+    });
+    const landedTask = await clean.handleRpc('createTask', { title: 'Landed card', projectId: 'w1', status: 'done' });
+    await clean.handleRpc('updateTask', { id: landedTask.task.id, patch: { commit: landed } });
+    const pass = await clean.handleRpc('analyze', { projectId: 'w1', mode: 'release' });
+    assert.equal(pass.analysis.verdict, 'ready', 'a commit that is an ancestor of origin/main does not override the model verdict');
+    assert.doesNotMatch(pass.analysis.summary, /NOT READY/);
+    assert.deepEqual(pass.analysis.releaseBlockers, [], 'a clean gate stores no blockers');
+  });
 });
 
 // ---------------------------------------------------------------------------

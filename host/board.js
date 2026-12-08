@@ -18,13 +18,14 @@ import {
   MAX_FOCUS,
   MAX_OUTLINE,
   MAX_PROMPT_SUGGESTIONS,
+  applyReleaseCommitGate,
   buildAnalysisPrompt,
   isDuplicateSuggestion,
   parseAnalysis,
 } from './analysis.js';
 import { buildTaskBrief } from './brief.js';
 import { buildDescriptionPrompt, cleanDescriptionText } from './description.js';
-import { readGitActivity } from './git.js';
+import { readCommitReachability, readGitActivity } from './git.js';
 import { createGithubService } from './github.js';
 import { buildSummaryPrompt, parseSummaryReply } from './summary.js';
 import { DEFAULT_WORKTREE_ROOT, ensureTaskWorktree, isGitRepository } from './worktree.js';
@@ -94,7 +95,7 @@ const OUTLINE_ENTRY_LIMIT = 40;
 const OUTLINE_FILE_BYTES = 2048;
 const OUTLINE_FILE_CHARS = 1500;
 const OUTLINE_FILES = ['README.md', 'README', 'AGENTS.md'];
-const PATCH_KEYS = ['title', 'notes', 'description', 'plan', 'planApproved', 'status', 'priority', 'dueAt', 'workflow', 'lane', 'mergeGroup'];
+const PATCH_KEYS = ['title', 'notes', 'description', 'plan', 'planApproved', 'status', 'priority', 'dueAt', 'workflow', 'lane', 'mergeGroup', 'commit'];
 const SETTINGS_KEYS = ['autoIssues', 'autoCiTasks', 'wipLimit', 'weeklyDigest', 'autoSummary', 'verdictGate', 'guardGate', 'worktreeChats', 'teamworkChats', 'autoComputerUse'];
 const LIST_LIMIT_DEFAULT = 50;
 const LIST_LIMIT_MAX = 200;
@@ -895,6 +896,7 @@ export function createBoard({
       attachments: normalizeAttachments(task.attachments),
       lastTest: isRecord(task.lastTest) ? { ...task.lastTest } : null,
       verdict: publicVerdict(task.verdict),
+      commit: typeof task.commit === 'string' && task.commit !== '' ? task.commit : null,
       guard: publicGuard(task.guard),
       issue: isRecord(task.issue) ? { ...task.issue } : null,
       doneOverride: isRecord(task.doneOverride) ? { ...task.doneOverride } : null,
@@ -1285,7 +1287,7 @@ export function createBoard({
       throw new BoardError('invalid_patch', `Unsupported patch field(s): ${unknown.join(', ')}`);
     }
     if (keys.length === 0) {
-      throw new BoardError('invalid_patch', 'patch must include at least one of title, notes, description, plan, status, priority, dueAt, workflow, lane, mergeGroup');
+      throw new BoardError('invalid_patch', 'patch must include at least one of title, notes, description, plan, status, priority, dueAt, workflow, lane, mergeGroup, commit');
     }
     const current = findTaskById(state, id);
     const doneTransition = body.patch.status === 'done' && current.status !== 'done';
@@ -2825,6 +2827,59 @@ export function createBoard({
     return text;
   }
 
+  /**
+   * Deterministic release gate: every done card in scope must name the commit
+   * that landed on origin/main. A missing commit, an unmerged one, or a
+   * repository that cannot be read blocks the release review; the model gets the
+   * facts but never owns this check.
+   */
+  async function computeReleaseCommitGate(state, scoped, signal) {
+    const done = scoped.filter(task => task.status === 'done');
+    const blocked = [];
+    let checked = 0;
+    const byPath = new Map();
+    for (const task of done) {
+      const commit = typeof task.commit === 'string' && task.commit !== '' ? task.commit : null;
+      if (commit === null) {
+        blocked.push({ id: task.id, title: task.title, commit: null, code: 'commit_missing' });
+        continue;
+      }
+      const project = projectWithPath(state, task);
+      if (project === null) {
+        checked += 1;
+        blocked.push({ id: task.id, title: task.title, commit, code: 'commit_unverified' });
+        continue;
+      }
+      if (!byPath.has(project.path)) byPath.set(project.path, []);
+      byPath.get(project.path).push(task);
+    }
+    for (const [path, tasks] of byPath) {
+      let result;
+      if (signal?.aborted === true) {
+        result = { originMain: false, reachable: [], notOnMain: [], unknown: tasks.map(task => task.commit) };
+      } else {
+        try {
+          result = await readCommitReachability(path, tasks.map(task => task.commit), { signal });
+        } catch {
+          result = { originMain: false, reachable: [], notOnMain: [], unknown: tasks.map(task => task.commit) };
+        }
+      }
+      const reachable = new Set(result.reachable);
+      const notOnMain = new Set(result.notOnMain);
+      for (const task of tasks) {
+        checked += 1;
+        if (reachable.has(task.commit)) continue;
+        blocked.push({
+          id: task.id,
+          title: task.title,
+          commit: task.commit,
+          code: notOnMain.has(task.commit) ? 'commit_not_on_main' : 'commit_unverified',
+        });
+      }
+    }
+    return { blocked, checked, total: done.length };
+  }
+
   async function runAnalysis({ project, locale, focus, mode, signal, digest = false, save = true }) {
     const selection = currentSelection();
     if (selection === null) {
@@ -2849,6 +2904,10 @@ export function createBoard({
       projectId === null || analysis.projectId === null || analysis.projectId === projectId
     ));
     const doneTasks = scoped.filter(task => task.status === 'done');
+    const commitGate = mode === 'release' ? await computeReleaseCommitGate(state, scoped, signal) : null;
+    if (signal?.aborted === true) {
+      throw new BoardError('analysis_aborted', 'The AI review was cancelled');
+    }
     // A completed task is the strongest duplicate signal: match its title and
     // the recorded completion note, then report those separately from ordinary
     // open-task/backlog duplicates so the card can say "already done".
@@ -2892,6 +2951,7 @@ export function createBoard({
       // the model believe a truncated list is complete.
       tasks: scoped.filter(task => task.status !== 'done').sort(compareListOrder),
       doneTasks: scoped.filter(task => task.status === 'done').sort(compareDoneFirst),
+      commitGate,
       previousSuggestions,
       outline,
       gitActivity,
@@ -2945,20 +3005,26 @@ export function createBoard({
     const remaining = Math.max(0, backlogLimit - activeBacklog.length);
     const capacityBlocked = Math.max(0, items.length - remaining);
     const acceptedItems = items.slice(0, remaining);
+    // The commit gate is applied after de-duplication/capacity so a blocker can
+    // never be filtered as a duplicate or squeezed out by a full backlog.
+    const reviewed = mode === 'release'
+      ? applyReleaseCommitGate({ summary: parsed.summary, verdict: parsed.verdict, items: acceptedItems }, commitGate)
+      : { summary: parsed.summary, verdict: parsed.verdict, items: acceptedItems };
     const analysis = addAnalysis(state, {
       projectId,
       projectTitle,
       model: `${selection.provider}/${selection.model}`,
-      summary: parsed.summary,
+      summary: reviewed.summary,
       parsed: parsed.parsed,
       mode,
-      verdict: parsed.verdict,
+      verdict: reviewed.verdict,
       digest,
       filtered,
       filteredDone,
       capacityBlocked,
       backlogLimit,
-      items: acceptedItems,
+      items: reviewed.items,
+      releaseBlockers: reviewed.releaseBlockers ?? [],
     }, { now: nowIso() });
     if (save) await persist(state);
     return { analysis };
@@ -3076,7 +3142,7 @@ export function createBoard({
       if (Object.hasOwn(args, key) && args[key] !== undefined) patch[key] = args[key];
     }
     if (Object.keys(patch).length === 0) {
-      throw new BoardError('invalid_arguments', 'update needs at least one of title, notes, description, plan, status, priority, dueAt, workflow, lane, mergeGroup');
+      throw new BoardError('invalid_arguments', 'update needs at least one of title, notes, description, plan, status, priority, dueAt, workflow, lane, mergeGroup, commit');
     }
     const current = findTaskById(state, id);
     const doneTransition = patch.status === 'done' && current.status !== 'done';

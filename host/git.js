@@ -156,3 +156,84 @@ export async function readGitActivity(projectPath, options = {}) {
     status: statusText,
   });
 }
+
+/**
+ * Whether each landed commit is an ancestor of `origin/main`.
+ *
+ * A done card names the commit that landed. A squash merge rewrites the branch,
+ * so ancestry against the remote-tracking ref is the cheap proof that the work
+ * is actually on the default branch. No fetch and no mutation: the command reads
+ * the refs the repository already has. A missing `origin/main`, a non-repository
+ * path or a git failure degrades to `unknown`, never to a false pass.
+ *
+ * @param {string} projectPath absolute project directory
+ * @param {string[]} commits landed commit shas
+ * @param {{ run?: (args: string[]) => Promise<{ code: number, stdout: string }>, signal?: AbortSignal }} [options] test seam / cancellation
+ * @returns {Promise<{ originMain: boolean, reachable: string[], notOnMain: string[], unknown: string[] }>}
+ */
+export async function readCommitReachability(projectPath, commits, options = {}) {
+  const unique = [...new Set((Array.isArray(commits) ? commits : [])
+    .filter(value => typeof value === 'string' && /^[0-9a-f]{7,40}$/iu.test(value.trim()))
+    .map(value => value.trim().toLowerCase()))];
+  const answer = { originMain: false, reachable: [], notOnMain: [], unknown: [] };
+  if (unique.length === 0) return answer;
+  if (typeof projectPath !== 'string' || projectPath === '') {
+    answer.unknown = unique;
+    return answer;
+  }
+  const signal = options.signal;
+  if (signal?.aborted === true) {
+    answer.unknown = unique;
+    return answer;
+  }
+  const run = options.run ?? (async (args) => {
+    try {
+      const { stdout } = await runFile('git', ['-C', projectPath, ...args], {
+        timeout: 4_000,
+        maxBuffer: 256 * 1024,
+        windowsHide: true,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+        ...(signal === undefined ? {} : { signal }),
+      });
+      return { code: 0, stdout };
+    } catch (error) {
+      if (signal?.aborted === true) throw error;
+      return {
+        code: Number.isInteger(error?.code) ? error.code : -1,
+        stdout: typeof error?.stdout === 'string' ? error.stdout : '',
+      };
+    }
+  });
+  const call = async (args) => {
+    try {
+      const result = await run(args);
+      return result !== null && typeof result === 'object' && Number.isInteger(result.code)
+        ? result
+        : { code: -1, stdout: '' };
+    } catch {
+      return { code: -1, stdout: '' };
+    }
+  };
+  const inside = await call(['rev-parse', '--is-inside-work-tree']);
+  if (inside.code !== 0 || String(inside.stdout).trim() !== 'true') {
+    answer.unknown = unique;
+    return answer;
+  }
+  const head = await call(['rev-parse', '--verify', '--quiet', 'origin/main^{commit}']);
+  if (head.code !== 0 || String(head.stdout).trim() === '') {
+    answer.unknown = unique;
+    return answer;
+  }
+  answer.originMain = true;
+  for (const commit of unique) {
+    if (signal?.aborted === true) {
+      answer.unknown.push(commit);
+      continue;
+    }
+    const check = await call(['merge-base', '--is-ancestor', commit, 'origin/main']);
+    if (check.code === 0) answer.reachable.push(commit);
+    else if (check.code === 1) answer.notOnMain.push(commit);
+    else answer.unknown.push(commit);
+  }
+  return answer;
+}

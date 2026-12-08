@@ -171,6 +171,85 @@ function pullRequestLines(pullRequests) {
   return lines;
 }
 
+// Any "Verdict: READY" claim, including a decorated or mid-text one. The
+// structured verdict is forced simultaneously; leaving a READY sentence in the
+// summary would let the review text contradict its own verdict.
+const RELEASE_VERDICT_CLAIM = /[*_`"“”']*\s*Verdict:\s*[*_`"“”']*\s*(?:NEARLY\s+READY|NOT\s+READY|READY)\b[^.!?\n]*[.!?]?[*_`"“”']*/giu;
+
+/**
+ * Force a release review to fail when the deterministic commit gate found a
+ * done card whose landed commit is missing, off origin/main, or unverifiable.
+ *
+ * The model still writes the review; this only removes the possibility that it
+ * reports READY while the evidence says otherwise. Blockers are prepended to
+ * the item list after de-duplication and capacity, so a full backlog cannot
+ * hide them. With no blockers the parsed review is returned untouched.
+ */
+export function applyReleaseCommitGate(parsed, commitGate) {
+  const blocked = commitGate !== null && typeof commitGate === 'object' && Array.isArray(commitGate.blocked)
+    ? commitGate.blocked
+    : [];
+  if (blocked.length === 0) return parsed;
+  const counts = { commit_missing: 0, commit_not_on_main: 0, commit_unverified: 0 };
+  for (const entry of blocked) {
+    const code = entry?.code;
+    if (Object.hasOwn(counts, code)) counts[code] += 1;
+    else counts.commit_unverified += 1;
+  }
+  const parts = [];
+  if (counts.commit_missing > 0) parts.push(`${counts.commit_missing} name no landed commit`);
+  if (counts.commit_not_on_main > 0) parts.push(`${counts.commit_not_on_main} name a commit that is not on origin/main`);
+  if (counts.commit_unverified > 0) parts.push(`${counts.commit_unverified} cannot be verified`);
+  const headline = `Verdict: NOT READY. ${blocked.length} completed card${blocked.length === 1 ? '' : 's'} cannot be shown on origin/main: ${parts.join(', ')}.`;
+  const source = isRecord(parsed) ? parsed : {};
+  const rest = typeof source.summary === 'string'
+    ? source.summary.replace(RELEASE_VERDICT_CLAIM, ' ').replace(/\s+/gu, ' ').trim()
+    : '';
+  const summary = clampText(rest === '' ? headline : `${headline} ${rest}`, MAX_SUMMARY);
+  const items = [];
+  for (const entry of blocked.slice(0, 3)) {
+    const title = oneLine(entry?.title ?? 'Untitled task', 120);
+    const sha = typeof entry?.commit === 'string' ? entry.commit.slice(0, 7) : '';
+    if (entry?.code === 'commit_missing') {
+      items.push({
+        title: `Record the landed commit for "${title}"`,
+        reason: 'commit_missing: the done card names no commit, so the release cannot prove it is on origin/main.',
+        priority: 'high',
+        kind: 'missing',
+      });
+    } else if (entry?.code === 'commit_not_on_main') {
+      items.push({
+        title: `Land "${title}" on origin/main`,
+        reason: `commit_not_on_main: ${sha} is not an ancestor of origin/main.`,
+        priority: 'high',
+        kind: 'missing',
+      });
+    } else {
+      items.push({
+        title: `Verify the landed commit of "${title}"`,
+        reason: 'commit_unverified: the repository or origin/main could not be read, so reachability is unproven.',
+        priority: 'high',
+        kind: 'missing',
+      });
+    }
+  }
+  for (const item of Array.isArray(source.items) ? source.items : []) {
+    if (items.length >= MAX_ANALYSIS_ITEMS) break;
+    items.push(item);
+  }
+  // The complete blocked list is persisted with the analysis so every offender
+  // is nameable even when the review's five-item list cannot hold them all.
+  const releaseBlockers = blocked.map(entry => ({
+    id: typeof entry?.id === 'string' ? entry.id : '',
+    title: oneLine(entry?.title ?? 'Untitled task', MAX_ANALYSIS_TEXT),
+    commit: typeof entry?.commit === 'string' ? entry.commit : null,
+    code: entry?.code === 'commit_missing' || entry?.code === 'commit_not_on_main'
+      ? entry.code
+      : 'commit_unverified',
+  }));
+  return { ...source, verdict: 'not_ready', summary, items, releaseBlockers };
+}
+
 function doneLine(task) {
   const title = oneLine(task?.title ?? '', MAX_ANALYSIS_TEXT);
   const what = task?.summary !== null && typeof task?.summary === 'object'
@@ -228,6 +307,26 @@ export function buildAnalysisPrompt(input = {}) {
   if (doneTasks.length === 0) lines.push('- none');
   else lines.push(...doneTasks.slice(0, MAX_PROMPT_DONE).map(doneLine));
 
+  const commitGate = isRecord(input.commitGate) ? input.commitGate : null;
+  const blockedCommits = commitGate !== null && Array.isArray(commitGate.blocked) ? commitGate.blocked : [];
+  if (mode === 'release' && commitGate !== null) {
+    lines.push('', 'Release commit gate (every done card must name a commit reachable from origin/main):');
+    if (blockedCommits.length === 0) {
+      lines.push('- every done card names a commit that is an ancestor of origin/main');
+    } else {
+      const missing = blockedCommits.filter(entry => entry?.code === 'commit_missing').length;
+      const offMain = blockedCommits.filter(entry => entry?.code === 'commit_not_on_main').length;
+      const unverified = blockedCommits.filter(entry => entry?.code === 'commit_unverified').length;
+      const total = Number.isInteger(commitGate.total) ? commitGate.total : blockedCommits.length;
+      lines.push(`- ${blockedCommits.length} of ${total} done card(s) block release (${missing} no commit, ${offMain} not on origin/main, ${unverified} unverifiable):`);
+      for (const entry of blockedCommits.slice(0, 10)) {
+        const sha = typeof entry?.commit === 'string' && entry.commit !== '' ? `, ${entry.commit.slice(0, 7)}` : '';
+        lines.push(`- ${oneLine(entry?.title ?? 'Untitled task', 120)} (${entry?.code ?? 'commit_unverified'}${sha})`);
+      }
+      if (blockedCommits.length > 10) lines.push(`- … ${blockedCommits.length - 10} more`);
+    }
+  }
+
   if (previousSuggestions.length > 0) {
     lines.push('');
     lines.push('Earlier AI suggestions (do not repeat):');
@@ -272,6 +371,7 @@ export function buildAnalysisPrompt(input = {}) {
     lines.push('- The summary must open with "Verdict: READY" / "Verdict: NEARLY READY" / "Verdict: NOT READY", then name the few conditions that decide it. Do not restate the board.');
     lines.push('- A release blocker is something without which shipping is unsafe or incomplete: a broken core flow, a security/privacy hole, an unowned data migration or rollback, a missing critical verification, deploy/monitoring/backup readiness, licensing/quotas, or an unfinished task whose evidence is absent.');
     lines.push('- Use the Board health and task signals: a done task with no check, no independent verdict, no guard record, or a forced done is a risk to name in the summary, not necessarily a new task.');
+    lines.push('- The release commit gate is authoritative: a done task whose card names no commit, names a commit that is not an ancestor of origin/main, or cannot be verified is a release blocker. Do not return "ready" while any blocker is listed.');
     lines.push('- For a UI or desktop task, the evidence is an e2e run or a Computer Use visual check (record_test kind "visual"); a done frontend task with neither is a release risk to name.');
     lines.push('- Unfinished tasks that block release: name the task and the missing evidence (no test / no verdict / no guard / incomplete DoD), not just its title.');
     lines.push('- Do not propose generic "write docs" or "add tests" work. Name the specific missing document or check and why it blocks release. Polish and nice-to-haves are at most one low-priority item.');

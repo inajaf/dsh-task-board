@@ -57,6 +57,10 @@ export const VERDICT_RESULTS = ['pass', 'fail'];
 export const MAX_VERDICT_NOTE = 800;
 export const MAX_VERDICT_BY = 120;
 const VERDICT_SHA_PATTERN = /^[0-9a-f]{7,40}$/iu;
+// A done card names the commit that actually landed on the default branch. The
+// verifier's sha is the reviewed head and a squash merge rewrites it, so the
+// landed commit is its own field instead of overloading the verdict.
+const LANDED_COMMIT_PATTERN = /^[0-9a-f]{7,40}$/iu;
 /** Guard record (DESIGN-V3-P3 §P3.2): what the lane checks actually ran. */
 export const GUARD_RESULTS = ['pass', 'fail'];
 export const MAX_GUARD_CHECKS = 8;
@@ -85,6 +89,10 @@ export const MAX_ISSUE_URL = 500;
 export const MAX_ANALYSES = 100;
 export const SNAPSHOT_ANALYSES = 8;
 export const MAX_ANALYSIS_ITEMS = 5;
+// The release gate must be able to name every blocked done card, not just the
+// handful that fit in the review's item list. The cap is a hand-edited-state
+// guard; a real board's done column is far smaller.
+export const MAX_RELEASE_BLOCKERS = 500;
 export const MAX_ANALYSIS_TEXT = 300;
 export const MAX_SUMMARY = 2000;
 export const PROMPT_LIMIT = 2000;
@@ -375,6 +383,27 @@ export function publicVerdict(raw) {
     // the field exists so a future non-agent verifier can be distinguished.
     source: raw.source === 'agent' ? 'agent' : 'agent',
   };
+}
+
+/** Forgiving reader for a stored landed commit: a malformed value reads as null. */
+function normalizeCommit(raw) {
+  if (typeof raw !== 'string') return null;
+  const commit = raw.trim().toLowerCase();
+  return LANDED_COMMIT_PATTERN.test(commit) ? commit : null;
+}
+
+/** Strict writer for a landed commit; an empty string clears it. */
+export function validateCommit(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') {
+    throw new BoardError('invalid_commit', 'commit must be a 7-40 character hexadecimal sha');
+  }
+  const commit = value.trim().toLowerCase();
+  if (commit === '') return null;
+  if (!LANDED_COMMIT_PATTERN.test(commit)) {
+    throw new BoardError('invalid_commit', 'commit must be a 7-40 character hexadecimal sha');
+  }
+  return commit;
 }
 
 /**
@@ -1149,6 +1178,7 @@ function normalizeTask(raw) {
     attachments: normalizeAttachments(raw.attachments),
     lastTest: normalizeTest(raw.lastTest),
     verdict: publicVerdict(raw.verdict),
+    commit: normalizeCommit(raw.commit),
     guard: publicGuard(raw.guard),
     issue: normalizeIssue(raw.issue),
     doneOverride: normalizeDoneOverride(raw.doneOverride, status),
@@ -1176,6 +1206,27 @@ function normalizeAnalysisItem(raw) {
     status,
     taskId: typeof raw.taskId === 'string' && raw.taskId !== '' ? raw.taskId : null,
   };
+}
+
+const RELEASE_BLOCKER_CODES = ['commit_missing', 'commit_not_on_main', 'commit_unverified'];
+
+/** Bounded reader for the deterministic release gate's blocked-card list. */
+function normalizeReleaseBlockers(raw) {
+  if (!Array.isArray(raw)) return [];
+  const list = [];
+  for (const entry of raw) {
+    if (list.length >= MAX_RELEASE_BLOCKERS) break;
+    if (!isRecord(entry)) continue;
+    const title = typeof entry.title === 'string' ? clampText(entry.title.trim(), MAX_ANALYSIS_TEXT) : '';
+    if (title === '') continue;
+    list.push({
+      id: typeof entry.id === 'string' ? clampText(entry.id, MAX_ANALYSIS_TEXT) : '',
+      title,
+      commit: normalizeCommit(entry.commit),
+      code: RELEASE_BLOCKER_CODES.includes(entry.code) ? entry.code : 'commit_unverified',
+    });
+  }
+  return list;
 }
 
 function normalizeAnalysis(raw) {
@@ -1209,6 +1260,7 @@ function normalizeAnalysis(raw) {
       ? raw.backlogLimit
       : null,
     items,
+    releaseBlockers: normalizeReleaseBlockers(raw.releaseBlockers),
   };
 }
 
@@ -1337,6 +1389,7 @@ export function createTask(state, input, options = {}) {
     attachments: validateAttachments(input?.attachments),
     lastTest: null,
     verdict: null,
+    commit: null,
     guard: null,
     issue: null,
     // Creating a task directly as done is an explicit backfill: it records the
@@ -1470,11 +1523,12 @@ export function applyStatusChange(state, task, status, options = {}) {
       const reopened = Number.isInteger(task.reopenedCount) && task.reopenedCount >= 0 ? task.reopenedCount : 0;
       task.reopenedCount = reopened + 1;
       task.doneAt = null;
-      // A verdict and a guard each describe one completion. Leaving done
-      // invalidates both, so a re-done task with either gate on needs fresh
+      // A verdict, a guard and a landed commit each describe one completion.
+      // Leaving done invalidates all three, so a re-done task needs fresh
       // records instead of inheriting the previous completion's evidence.
       task.verdict = null;
       task.guard = null;
+      task.commit = null;
     }
     task.status = next;
     task.doneOverride = null;
@@ -1550,6 +1604,10 @@ export function updateTask(state, id, patch, options = {}) {
   if (Object.hasOwn(source, 'mergeGroup')) {
     const mergeGroup = validateMergeGroup(source.mergeGroup);
     if (mergeGroup !== task.mergeGroup) next.mergeGroup = mergeGroup;
+  }
+  if (Object.hasOwn(source, 'commit')) {
+    const commit = validateCommit(source.commit);
+    if (commit !== task.commit) next.commit = commit;
   }
   // Apply the status first: a refused done transition throws before any other
   // field of the same patch is visible, so one patch is all-or-nothing.
@@ -1889,6 +1947,7 @@ export function addAnalysis(state, input, options = {}) {
       status: 'open',
       taskId: null,
     })),
+    releaseBlockers: normalizeReleaseBlockers(input?.releaseBlockers),
   };
   state.analyses.unshift(analysis);
   if (state.analyses.length > MAX_ANALYSES) state.analyses.length = MAX_ANALYSES;
