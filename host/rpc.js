@@ -7,8 +7,11 @@
  * activation fails with `cannot get property "webServer" without inject`.
  * This module therefore registers the same kind of route directly on
  * `webServer` and reuses Connection's authenticated admission fence, which is
- * exactly what the shipped `/api` route does. The wire format stays the one
- * `connection.rpc.call()` uses, so the browser half needs no special casing.
+ * exactly what the shipped `/api` route does. DSH 0.3 replaced
+ * `requestRejection()` with `admit()` (a `PeerAdmission`), so support both
+ * shapes or every client load fails with an admission 500 after an upgrade.
+ * The wire format stays the one `connection.rpc.call()` uses, so the browser
+ * half needs no special casing.
  */
 
 /** Request bodies are small JSON envelopes; anything larger is a client bug. */
@@ -52,6 +55,44 @@ function readBody(req) {
 }
 
 /**
+ * Accept or reject one raw HTTP request through either Connection generation.
+ *
+ * DSH <=0.2 exposed `requestRejection(req)`; DSH 0.3 exposes `admit(facts)`
+ * returning `{ peer }` or `{ rejection }`. The latter also performs credential
+ * verification, which is what the route needs before reading the body.
+ *
+ * @param {object} connection Host Connection service.
+ * @param {object} req Node HTTP request.
+ * @returns {number | null} 401/403/503, or null when admitted.
+ */
+export function connectionRejection(connection, req) {
+  if (typeof connection?.requestRejection === 'function') return connection.requestRejection(req);
+  if (typeof connection?.admit === 'function') {
+    // Connection 0.3 parses this as an absolute URL; node:http supplies only
+    // the request target. Passing it through unchanged throws "Invalid URL"
+    // during admission, which surfaced as an opaque 500 on every page load.
+    const authority = typeof req.headers?.host === 'string' && req.headers.host !== ''
+      ? req.headers.host
+      : '127.0.0.1';
+    const url = typeof req.url === 'string' && /^https?:\/\//i.test(req.url)
+      ? req.url
+      : `http://${authority}${typeof req.url === 'string' ? req.url : '/'}`;
+    const admission = connection.admit({
+      headers: req.headers,
+      method: req.method,
+      url,
+      socket: { destroyed: req.destroyed === true },
+    });
+    return admission && typeof admission === 'object' && 'rejection' in admission
+      ? admission.rejection
+      : null;
+  }
+  // A Connection implementation without either fence is a broken composition;
+  // refusing is safer than serving task data without authentication.
+  throw new Error('connection service exposes neither requestRejection nor admit');
+}
+
+/**
  * Build the `/task-board` prefix route.
  *
  * @param {object} options
@@ -72,7 +113,7 @@ export function createRpcRoute({ connection, handleRpc, handleUpload, log }) {
       // refused before a byte of the body is read.
       let rejection;
       try {
-        rejection = connection.requestRejection(req);
+        rejection = connectionRejection(connection, req);
       } catch (error) {
         log?.(`task-board: admission failed: ${String(error)}`);
         writeText(res, 500, 'admission failure');

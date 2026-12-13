@@ -17,7 +17,7 @@ if (pkg.name !== '@inajaf/dsh-task-board') fail(`unexpected package name: ${pkg.
 if (!/^\d+\.\d+\.\d+$/.test(pkg.version)) fail(`invalid semver: ${pkg.version}`)
 if (pkg.private === true) fail('package must be public (private is true)')
 if (pkg.dsh?.bundle?.patch !== './cordis.patch.yml') fail('dsh.bundle.patch is missing')
-if (pkg.engines?.dsh !== '>=0.2.2-rc.5') fail('engines.dsh is missing or stale')
+if (pkg.engines?.dsh !== '>=0.3.0-rc.1') fail('engines.dsh is missing or stale')
 const patch = readFileSync(root + 'cordis.patch.yml', 'utf8')
 if (!patch.includes(pkg.name)) fail('cordis.patch.yml does not name the package')
 const clientHead = readFileSync(root + 'client.js', 'utf8').slice(0, 240)

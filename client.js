@@ -1675,11 +1675,20 @@ window.__ModuleLoader__.load({
         return error;
       }
 
+      function taskBoardUrl(path) {
+        // DSH 0.3 serves the renderer below `/api`, so the document-relative
+        // `task-board/...` URL that worked on 0.2 reaches `/api/task-board`
+        // and bypasses the Host route registered at `/task-board`. Use the
+        // origin root explicitly, independent of the page's base path.
+        const origin = globalThis.location && typeof globalThis.location.origin === 'string'
+          ? globalThis.location.origin
+          : '';
+        return origin + CHANNEL + path;
+      }
+
       async function fallbackCall(endpoint, payload, signal) {
-        // Relative URL keeps a page mounted below a path working; the body is
-        // the exact envelope the connection rpc.call posts.
         const rpcId = globalThis.crypto.randomUUID();
-        const response = await globalThis.fetch(CHANNEL.slice(1) + '/' + endpoint, {
+        const response = await globalThis.fetch(taskBoardUrl('/' + endpoint), {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload }),
@@ -1696,12 +1705,10 @@ window.__ModuleLoader__.load({
       }
 
       async function call(endpoint, payload, signal) {
-        const connection = ctx.get('connection');
-        if (connection && connection.rpc && typeof connection.rpc.call === 'function') {
-          const result = await connection.rpc.call(CHANNEL, endpoint, payload, signal);
-          if (result && result.ok) return result.value;
-          throw failureResult(result);
-        }
+        // Use the explicit root route. `connection.rpc.call` resolves its
+        // channel against the renderer base (`/api` on DSH 0.3), which no
+        // longer reaches the direct `/task-board` route. The envelope and
+        // admission fence remain the same.
         return await fallbackCall(endpoint, payload, signal);
       }
 
@@ -1750,7 +1757,7 @@ window.__ModuleLoader__.load({
         if (kind === 'image' && meta && typeof meta.mediaType === 'string') {
           params.set('mediaType', meta.mediaType);
         }
-        const response = await globalThis.fetch(CHANNEL + '/uploadAttachment?' + params.toString(), {
+        const response = await globalThis.fetch(taskBoardUrl('/uploadAttachment?' + params.toString()), {
           method: 'POST',
           headers: { 'content-type': 'application/octet-stream' },
           body: file,

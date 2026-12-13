@@ -14,7 +14,7 @@ import { createAttachmentUpload } from './host/upload.js';
 
 export const name = 'task-board';
 
-export const inject = ['tools', 'connection', 'systemPrompt', 'llm', 'agentDefaultModel', 'workspaceRegistry', 'webServer', 'sessionController', 'agents', 'agentTeams', 'workingDirectory', 'sessionQuery', 'timer'];
+export const inject = ['tools', 'connection', 'connection.authentication', 'systemPrompt', 'llm', 'agentDefaultModel', 'workspaceRegistry', 'webServer', 'sessionController', 'agents', 'agentTeams', 'workingDirectory', 'sessionQuery', 'timer'];
 
 /** How often the host checks whether the weekly PM digest is due. */
 const DIGEST_CHECK_INTERVAL_MS = 60 * 60 * 1000;
@@ -177,17 +177,29 @@ export function apply(ctx) {
   // the connection plugin's own, non-injecting fiber). host/rpc.js registers
   // the same route on webServer and reuses Connection's admission fence.
   ctx.effect(
-    () => ctx.webServer.register(createRpcRoute({
-      connection: ctx.connection,
-      handleRpc: (endpoint, payload, signal) => board.handleRpc(endpoint, payload, signal),
-      handleUpload: createAttachmentUpload({
-        saveImage: input => board.saveImageAttachment(input),
-        saveFile: input => board.saveFileAttachment(input),
-        imageLimitBytes: attachmentsService?.imageLimits?.maxImageBytes,
+    () => {
+      const route = createRpcRoute({
+        connection: ctx.connection,
+        handleRpc: (endpoint, payload, signal) => board.handleRpc(endpoint, payload, signal),
+        handleUpload: createAttachmentUpload({
+          saveImage: input => board.saveImageAttachment(input),
+          saveFile: input => board.saveFileAttachment(input),
+          imageLimitBytes: attachmentsService?.imageLimits?.maxImageBytes,
+          log,
+        }),
         log,
-      }),
-      log,
-    })),
+      });
+      // The desktop renderer's document origin is `dsh-app:///app`, so its
+      // absolute `/task-board` URL is actually `/app/task-board`. Register both
+      // the root route (Web profile) and the `/app` route (desktop shell); the
+      // client resolves the latter from location.origin.
+      const root = ctx.webServer.register(route);
+      const app = ctx.webServer.register({ ...route, path: '/app' + route.path });
+      return () => {
+        app();
+        root();
+      };
+    },
     'task-board: rpc route',
   );
 

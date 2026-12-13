@@ -963,7 +963,7 @@ test('state: backlog groups near-duplicate suggestions and reconciles tasks', ()
 
 test('analysis: release review carries health, PRs and the release rubric', () => {
   const prompt = buildAnalysisPrompt({
-    projectTitle: 'Sample project',
+    projectTitle: 'Demo project',
     projectPath: '/tmp/book',
     mode: 'release',
     tasks: [{
@@ -1579,8 +1579,8 @@ test('brief: a long Details block still leaves the full protocol tail intact', (
   };
   const brief = buildTaskBrief({
     task,
-    project: { title: 'Sample project', path: '/tmp/Sample project' },
-    worktree: { path: '/tmp/Sample project', branch: 'task/long' },
+    project: { title: 'Demo project', path: '/tmp/Demo project' },
+    worktree: { path: '/tmp/Demo project', branch: 'task/long' },
     state: createEmptyState(),
   });
   assert.ok(brief.length <= MAX_BRIEF, `brief length ${brief.length} exceeds ${MAX_BRIEF}`);
@@ -1670,8 +1670,8 @@ test('brief: every task carries the bounded read-only review gate', () => {
 // ---------------------------------------------------------------------------
 
 test('github: parses ssh and https remotes and rejects other hosts', () => {
-  assert.equal(parseGithubSlug('git@github.com:example/sample-repo.git'), 'example/sample-repo');
-  assert.equal(parseGithubSlug('git@github.com:example/sample-repo'), 'example/sample-repo');
+  assert.equal(parseGithubSlug('git@github.com:octocat/demo.git'), 'octocat/demo');
+  assert.equal(parseGithubSlug('git@github.com:octocat/demo'), 'octocat/demo');
   assert.equal(parseGithubSlug('ssh://git@github.com/o/r.git'), 'o/r');
   assert.equal(parseGithubSlug('git://github.com/o/r'), 'o/r');
   assert.equal(parseGithubSlug('https://github.com/o/r.git'), 'o/r');
@@ -1754,7 +1754,7 @@ test('github: createIssue parses the URL and reports short error codes', async (
     runGit: async () => '',
     run: async args => {
       calls.push(args);
-      if (args[0] === 'api') return 'inajaf\n';
+      if (args[0] === 'api') return 'octocat\n';
       return 'Creating issue...\nhttps://github.com/owner/repo/issues/42\n';
     },
   });
@@ -1764,13 +1764,13 @@ test('github: createIssue parses the URL and reports short error codes', async (
   );
   assert.deepEqual(calls, [
     ['api', 'user', '--jq', '.login'],
-    ['issue', 'create', '--title', 'Ship v2', '--body', 'Body', '--assignee', 'inajaf'],
+    ['issue', 'create', '--title', 'Ship v2', '--body', 'Body', '--assignee', 'octocat'],
   ]);
   // The login lookup is cached for AUTH_TTL_MS: a second issue in the same
   // window reuses it and still carries the assignee.
   await service.createIssue({ projectPath: '/virtual/project', title: 'Second', body: 'Body' });
   assert.equal(calls.filter(args => args[0] === 'api').length, 1);
-  assert.deepEqual(calls.at(-1), ['issue', 'create', '--title', 'Second', '--body', 'Body', '--assignee', 'inajaf']);
+  assert.deepEqual(calls.at(-1), ['issue', 'create', '--title', 'Second', '--body', 'Body', '--assignee', 'octocat']);
   assert.equal(parseIssueOutput('no url here'), null);
   assert.deepEqual(parseIssueOutput('line\nhttps://github.com/a/b/issues/3\nhttps://github.com/a/b/issues/4'), {
     number: 4,
@@ -3955,7 +3955,7 @@ test('git: formats branch, commits, merges, pushed branches and the working tree
   const text = formatGitActivity({
     branchStatus: '## feat/x...origin/feat/x [ahead 1]\n',
     commits: 'a2a0ff5 2026-11-06 feat(i18n): languages\naf8f2e1 2026-11-05 fix(ui): sidebar (#178)\n',
-    merges: '36a1580 2026-10-20 Merge pull request #47 from inajaf/feat/site\n',
+    merges: '36a1580 2026-10-20 Merge pull request #47 from octocat/feat/site\n',
     remoteBranches: 'origin/main|2026-11-05|feat(guests): open request (#183)\norigin/feat/x|2026-11-06|feat(i18n): languages\n',
     status: ' M src/main.cjs\n?? new-file.txt\n',
   });
@@ -4008,7 +4008,7 @@ test('git: reader assembles a section from Git command output', async () => {
     if (args[0] === 'rev-parse') return 'true\n';
     // One status call carries the branch line and the change list.
     if (args[0] === 'status') return '## main...origin/main\n M src/main.cjs\n?? new-file.txt\n';
-    if (args[0] === 'log' && args.includes('--merges')) return '36a1580 2026-10-20 Merge pull request #47 from inajaf/feat/site\n';
+    if (args[0] === 'log' && args.includes('--merges')) return '36a1580 2026-10-20 Merge pull request #47 from octocat/feat/site\n';
     if (args[0] === 'log') return 'a2a0ff5 2026-11-06 feat(i18n): languages\n';
     if (args[0] === 'for-each-ref') return 'origin/main|2026-11-05|feat(guests): open request (#183)\n';
     return '';
