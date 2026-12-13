@@ -62,7 +62,7 @@ The index installs the same public npm package in one click. **Discover → Task
 ### From the release tarball
 
 ```sh
-dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.6.1/inajaf-dsh-task-board-1.6.1.tgz
+dsh plugin --profile desktop add https://github.com/inajaf/dsh-task-board/releases/download/v1.6.2/inajaf-dsh-task-board-1.6.2.tgz
 ```
 
 Use your profile name in place of `desktop` if needed. The tarball is the exact npm-packaged
