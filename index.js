@@ -11,6 +11,7 @@ import { createStateStore, resolveStatePath } from './host/persistence.js';
 import { createRpcRoute } from './host/rpc.js';
 import { createTaskBoardTool } from './host/tool.js';
 import { createAttachmentUpload } from './host/upload.js';
+import { createUpdateChecker, readPackageName } from './host/update-check.js';
 
 export const name = 'task-board';
 
@@ -58,6 +59,11 @@ export function apply(ctx) {
       return null;
     }
   }
+  const updateChecker = createUpdateChecker({
+    packageName: readPackageName(),
+    pluginManager: () => liveService('pluginManager'),
+    log,
+  });
   const attachmentsService = optionalService('attachments');
   const fileUploadsService = optionalService('fileUploads');
 
@@ -102,6 +108,7 @@ export function apply(ctx) {
     attachments: attachmentsService,
     fileUploads: fileUploadsService,
     onSessionLinked: attachLinkedTaskContext,
+    checkUpdates: options => updateChecker.check(options),
     log,
   });
 

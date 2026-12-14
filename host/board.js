@@ -463,6 +463,9 @@ export function createBoard({
   // have a live agent: the plugin uses it to attach the per-agent prompt
   // section for tool-linked chats, whose agent predates the link.
   onSessionLinked = () => {},
+  // Optional read-only release check supplied by the Host entry. Absent in a
+  // profile without the plugin manager or in a board created by an older host.
+  checkUpdates = null,
   log = () => {},
 } = {}) {
   if (store === undefined || store === null || typeof store.load !== 'function' || typeof store.save !== 'function') {
@@ -3400,8 +3403,22 @@ export function createBoard({
       case 'syncIssues': return syncIssuesRpc(signal);
       case 'metrics': return metricsRpc();
       case 'runDigest': return runDigestRpc();
+      case 'checkUpdate': return checkUpdateRpc(body);
       default:
         throw new BoardError('unknown_endpoint', `Unknown task board endpoint: ${String(endpoint)}`);
+    }
+  }
+
+  async function checkUpdateRpc(body) {
+    if (body.force !== undefined && typeof body.force !== 'boolean') {
+      throw new BoardError('invalid_payload', 'force must be a boolean');
+    }
+    if (typeof checkUpdates !== 'function') return { status: 'unsupported', reason: 'no_manager' };
+    try {
+      return await checkUpdates({ force: body.force === true });
+    } catch (error) {
+      log(`task-board: update check failed: ${error?.message ?? String(error)}`);
+      return { status: 'failed' };
     }
   }
 

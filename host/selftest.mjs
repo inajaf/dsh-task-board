@@ -121,6 +121,7 @@ import {
 } from './state.js';
 import { TASK_BOARD_DESCRIPTION, TASK_BOARD_TOOL_ACTIONS, createTaskBoardTool, renderToolResult } from './tool.js';
 import { createAttachmentUpload } from './upload.js';
+import { UPDATE_CHECK_TTL_MS, createUpdateChecker } from './update-check.js';
 import {
   DEFAULT_WORKTREE_ROOT,
   WorktreeError,
@@ -277,6 +278,7 @@ function makeBoard({
   sessionQuery = null,
   planMode = null,
   goals = null,
+  checkUpdates = null,
   // Most board tests are not about Agent teamwork; the default fake succeeds so
   // the start/continue results keep their existing shape. A test that needs the
   // unavailable or failing path passes `null` or its own fake.
@@ -297,6 +299,7 @@ function makeBoard({
     fileUploads,
     agentTeams,
     github: github ?? makeGithub({ available: false }),
+    ...(checkUpdates === null ? {} : { checkUpdates }),
     now: now ?? (() => ISO),
     ...(onSessionLinked === null ? {} : { onSessionLinked }),
     ...(worktreeRoot === undefined ? {} : { worktreeRoot }),
@@ -9254,6 +9257,185 @@ test('board: release review is not_ready unless a done card names a commit on or
     assert.doesNotMatch(pass.analysis.summary, /NOT READY/);
     assert.deepEqual(pass.analysis.releaseBlockers, [], 'a clean gate stores no blockers');
   });
+});
+
++// ---------------------------------------------------------------------------
+// update-check.js
+// ---------------------------------------------------------------------------
+
+test('updates: checker selects the highest eligible release, caches success and expires by TTL', async () => {
+  let clock = 1000;
+  let versionCalls = 0;
+  let installed = '1.6.2';
+  let listed = [
+    { version: '1.9.0-rc.1', bundle: true, prerelease: true, tags: ['next'] },
+    { version: '1.8.1', bundle: true, prerelease: false, tags: ['latest'], deprecated: 'security fix' },
+    { version: '1.8.0', bundle: true, prerelease: false, tags: [], incompatible: { reason: 'needs newer DSH' } },
+    { version: '1.7.5', bundle: false, prerelease: false, tags: [] },
+    { version: '1.7.0', bundle: true, prerelease: false, tags: ['latest'] },
+  ];
+  const manager = {
+    async listBundles(options) {
+      assert.deepEqual(options, { names: ['@example/task-board'] });
+      return [{ name: '@example/task-board', installed: true, update: 'registry', version: installed }];
+    },
+    async listVersions(name) {
+      versionCalls += 1;
+      assert.equal(name, '@example/task-board');
+      return { status: 'listed', installed, versions: listed };
+    },
+  };
+  const checker = createUpdateChecker({
+    packageName: '@example/task-board',
+    pluginManager: () => manager,
+    now: () => clock,
+  });
+  const expected = {
+    status: 'available',
+    packageName: '@example/task-board',
+    currentVersion: '1.6.2',
+    version: '1.7.0',
+  };
+  assert.deepEqual(await checker.check(), expected);
+  assert.equal(versionCalls, 1);
+  assert.deepEqual(await checker.check(), expected);
+  assert.equal(versionCalls, 1, 'a successful check is reused inside the TTL');
+  clock += UPDATE_CHECK_TTL_MS;
+  await checker.check();
+  assert.equal(versionCalls, 2, 'the TTL expiry reads the registry again');
+  await checker.check({ force: true });
+  assert.equal(versionCalls, 3, 'a manual check bypasses the cache');
+  installed = '1.7.0';
+  listed = [];
+  assert.deepEqual(await checker.check(), { status: 'current', currentVersion: '1.7.0' });
+  assert.equal(versionCalls, 4, 'a changed installed version starts a new cache key');
+});
+
+test('updates: only prerelease, deprecated, incompatible or non-bundle versions mean current', async () => {
+  let calls = 0;
+  const manager = {
+    async listBundles() {
+      return [{ name: 'task-board', installed: true, update: 'registry', version: '2.0.0' }];
+    },
+    async listVersions() {
+      calls += 1;
+      return {
+        status: 'listed',
+        installed: '2.0.0',
+        versions: [
+          { version: '2.2.0-beta.1', bundle: true, prerelease: true, tags: [] },
+          { version: '2.1.2', bundle: true, prerelease: false, tags: [], deprecated: 'withdrawn' },
+          { version: '2.1.1', bundle: true, prerelease: false, tags: [], incompatible: {} },
+          { version: '2.1.0', bundle: false, prerelease: false, tags: [] },
+        ],
+      };
+    },
+  };
+  const checker = createUpdateChecker({ packageName: 'task-board', pluginManager: () => manager });
+  assert.deepEqual(await checker.check(), { status: 'current', currentVersion: '2.0.0' });
+  assert.deepEqual(await checker.check(), { status: 'current', currentVersion: '2.0.0' });
+  assert.equal(calls, 1);
+});
+
+test('updates: non-registry installs are reported without querying a registry', async () => {
+  let versionCalls = 0;
+  const list = (bundle) => createUpdateChecker({
+    packageName: 'task-board',
+    pluginManager: () => ({
+      async listBundles() { return [bundle]; },
+      async listVersions() { versionCalls += 1; return { status: 'listed', installed: '1.0.0', versions: [] }; },
+    }),
+  }).check();
+  assert.deepEqual(await createUpdateChecker({ packageName: 'task-board' }).check(), { status: 'unsupported', reason: 'no_manager' });
+  assert.deepEqual(await createUpdateChecker({ packageName: null }).check(), { status: 'unsupported', reason: 'unreadable' });
+  assert.deepEqual(await list({ name: 'task-board', installed: true, version: '1.0.0', source: 'link:/work/task-board' }),
+    { status: 'unsupported', reason: 'linked' });
+  assert.deepEqual(await list({ name: 'task-board', installed: true, version: '1.0.0', source: 'file:/work/task-board' }),
+    { status: 'unsupported', reason: 'linked' });
+  assert.deepEqual(await list({ name: 'task-board', installed: true, update: 'git', version: '1.0.0' }),
+    { status: 'unsupported', reason: 'git' });
+  assert.deepEqual(await list({ name: 'task-board', installed: false, version: '1.0.0' }),
+    { status: 'unsupported', reason: 'not_installed' });
+  assert.deepEqual(await list({ name: 'task-board', installed: true, version: '1.0.0' }),
+    { status: 'unsupported', reason: 'not_updatable' });
+  assert.deepEqual(await list({ name: 'task-board', installed: true, update: 'registry' }),
+    { status: 'unsupported', reason: 'unreadable' });
+  assert.equal(versionCalls, 0);
+});
+
+test('updates: lookup failures are reported once, logged, and not cached', async () => {
+  const logs = [];
+  let calls = 0;
+  let mode = 'refused';
+  const manager = {
+    async listBundles() {
+      return [{ name: 'task-board', installed: true, update: 'registry', version: '1.0.0' }];
+    },
+    async listVersions() {
+      calls += 1;
+      if (mode === 'throw') throw new Error('registry unavailable');
+      return { status: 'refused', problem: 'network', reason: 'offline', attempts: [] };
+    },
+  };
+  const checker = createUpdateChecker({
+    packageName: 'task-board',
+    pluginManager: () => manager,
+    log: message => logs.push(message),
+  });
+  assert.deepEqual(await checker.check(), { status: 'failed' });
+  assert.deepEqual(await checker.check(), { status: 'failed' });
+  assert.equal(calls, 2, 'a failed check is not cached');
+  assert.match(logs[0], /update check refused \(network\): offline/u);
+  mode = 'throw';
+  assert.deepEqual(await checker.check({ force: true }), { status: 'failed' });
+  assert.match(logs.at(-1), /update check failed: registry unavailable/u);
+});
+
+test('updates: concurrent checks for one installed version share one lookup', async () => {
+  let calls = 0;
+  let resolveList;
+  const pending = new Promise(resolve => { resolveList = resolve; });
+  const manager = {
+    async listBundles() {
+      return [{ name: 'task-board', installed: true, update: 'registry', version: '1.0.0' }];
+    },
+    listVersions() {
+      calls += 1;
+      return pending;
+    },
+  };
+  const checker = createUpdateChecker({ packageName: 'task-board', pluginManager: () => manager });
+  const first = checker.check();
+  const second = checker.check({ force: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
+  resolveList({
+    status: 'listed',
+    installed: '1.0.0',
+    versions: [{ version: '1.1.0', bundle: true, prerelease: false, tags: ['latest'] }],
+  });
+  const expected = { status: 'available', packageName: 'task-board', currentVersion: '1.0.0', version: '1.1.0' };
+  assert.deepEqual(await first, expected);
+  assert.deepEqual(await second, expected);
+});
+
+test('board: checkUpdate validates its payload and keeps failures inside the RPC result', async () => {
+  const seen = [];
+  const board = makeBoard({
+    checkUpdates: async (options) => {
+      seen.push(options);
+      return { status: 'available', packageName: 'task-board', currentVersion: '1.0.0', version: '1.1.0' };
+    },
+  });
+  const available = { status: 'available', packageName: 'task-board', currentVersion: '1.0.0', version: '1.1.0' };
+  assert.deepEqual(await board.handleRpc('checkUpdate', {}), available);
+  assert.deepEqual(await board.handleRpc('checkUpdate', { force: true }), available);
+  assert.deepEqual(seen, [{ force: false }, { force: true }]);
+  await assert.rejects(board.handleRpc('checkUpdate', { force: 'yes' }), error => error.code === 'invalid_payload');
+  assert.equal(seen.length, 2, 'an invalid request never reaches the checker');
+  assert.deepEqual(await makeBoard().handleRpc('checkUpdate', {}), { status: 'unsupported', reason: 'no_manager' });
+  const failing = makeBoard({ checkUpdates: async () => { throw new Error('boom'); } });
+  assert.deepEqual(await failing.handleRpc('checkUpdate', {}), { status: 'failed' });
 });
 
 // ---------------------------------------------------------------------------

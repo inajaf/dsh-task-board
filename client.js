@@ -350,6 +350,18 @@ window.__ModuleLoader__.load({
       helpTitle: 'How to use the board',
       helpIntro: 'Everything the board does, in short. Escape closes this panel.',
       helpClose: 'Close help',
+      updateAvailable: 'Task Board {version} is available',
+      updateReview: 'Review update',
+      updateCheck: 'Check for updates',
+      updateChecking: 'Checking for updates…',
+      updateCurrent: 'Task Board {version} is up to date.',
+      updateUnsupportedLink: 'This copy is linked from source and cannot update itself. Update the checkout and restart DSH.',
+      updateUnsupportedGit: 'This copy was installed from Git. Update it from Discover.',
+      updateUnsupported: 'Updates are not available for this installation. Open Plugins → Installed → Task Board to check.',
+      updateFailed: 'Could not check for updates. Try again.',
+      updateManualPath: 'Open Plugins → Installed → Task Board to update.',
+      updateHelpTitle: 'Updates',
+      updateHelpBody: 'Task Board checks for a newer published release and lets DSH install it after you confirm. It never installs updates silently.',
       helpSec1Title: 'Quick start',
       helpSec1Body: 'Create a task, choose a project, workflow, model and files; Enter adds it. Start chat runs it and sends the attachments.',
       helpSec2Title: 'Workflow modes',
@@ -592,7 +604,20 @@ window.__ModuleLoader__.load({
       workLogBy: 'by {name}',
       workLogCharLimit: 'Up to {n} characters',
     };
-    const zh = Object.assign({}, en);
+    const zh = Object.assign({}, en, {
+      updateAvailable: 'Task Board {version} 已发布',
+      updateReview: '查看更新',
+      updateCheck: '检查更新',
+      updateChecking: '正在检查更新…',
+      updateCurrent: 'Task Board {version} 已是最新版本。',
+      updateUnsupportedLink: '此副本从源代码链接，无法自行更新。请更新代码并重启 DSH。',
+      updateUnsupportedGit: '此副本从 Git 安装。请在 Discover 中更新。',
+      updateUnsupported: '此安装不支持检查更新。请打开 插件 → 已安装 → Task Board 检查。',
+      updateFailed: '无法检查更新，请重试。',
+      updateManualPath: '打开 插件 → 已安装 → Task Board 进行更新。',
+      updateHelpTitle: '更新',
+      updateHelpBody: 'Task Board 会检查已发布的新版本，并在你确认后由 DSH 安装。它不会静默安装更新。',
+    });
     const ru = {
       panel: 'Задачи',
       title: 'Доска задач',
@@ -780,6 +805,18 @@ window.__ModuleLoader__.load({
       helpTitle: 'Как пользоваться доской',
       helpIntro: 'Коротко обо всём, что умеет доска. Esc закрывает панель.',
       helpClose: 'Закрыть справку',
+      updateAvailable: 'Доступна версия Task Board {version}',
+      updateReview: 'Открыть обновление',
+      updateCheck: 'Проверить обновления',
+      updateChecking: 'Проверяем обновления…',
+      updateCurrent: 'Task Board {version} — последняя версия.',
+      updateUnsupportedLink: 'Эта копия подключена из исходников и не может обновиться сама. Обновите репозиторий и перезапустите DSH.',
+      updateUnsupportedGit: 'Эта копия установлена из Git. Обновите её через Discover.',
+      updateUnsupported: 'Для этой установки проверка обновлений недоступна. Откройте «Плагины → Установленные → Task Board».',
+      updateFailed: 'Не удалось проверить обновления. Попробуйте ещё раз.',
+      updateManualPath: 'Откройте «Плагины → Установленные → Task Board», чтобы обновить.',
+      updateHelpTitle: 'Обновления',
+      updateHelpBody: 'Task Board проверяет новые выпуски, а DSH устанавливает их после вашего подтверждения. Тихая установка не выполняется.',
       helpSec1Title: 'Быстрый старт',
       helpSec1Body: 'Создайте задачу, выберите проект, процесс, модель и файлы; Enter добавляет. «В чат» запускает работу и отправляет вложения.',
       helpSec2Title: 'Режимы процесса',
@@ -1853,6 +1890,7 @@ window.__ModuleLoader__.load({
         mergeReadiness: (payload, signal) => call('mergeReadiness', payload, signal),
         metrics: (payload, signal) => call('metrics', payload || {}, signal),
         runDigest: (payload, signal) => call('runDigest', payload || {}, signal),
+        checkUpdate: force => call('checkUpdate', { force: force === true }),
         startSession: (payload, signal) => call('startSession', payload, signal),
         continueSession: (payload, signal) => call('continueSession', payload, signal),
         uploadAttachment,
@@ -1862,6 +1900,25 @@ window.__ModuleLoader__.load({
         // opens the returned session and surfaces the outcome flags.
         planTask: (payload, signal) => call('planTask', payload, signal),
         openSession,
+        canOpenPluginUpdate() {
+          try {
+            const navigation = ctx.get('pluginNavigation');
+            return Boolean(navigation && typeof navigation.openBundle === 'function');
+          } catch (error) {
+            return false;
+          }
+        },
+        openPluginUpdate(packageName) {
+          if (typeof packageName !== 'string' || packageName === '') return false;
+          try {
+            const navigation = ctx.get('pluginNavigation');
+            if (!navigation || typeof navigation.openBundle !== 'function') return false;
+            navigation.openBundle(packageName);
+            return true;
+          } catch (error) {
+            return false;
+          }
+        },
         backToChat() {
           const layout = ctx.get('layout');
           if (!layout || typeof layout.selectPanel !== 'function') return;
@@ -7167,10 +7224,27 @@ window.__ModuleLoader__.load({
       ]);
     }
 
+    function updateStatusText(t, result) {
+      if (!result || typeof result !== 'object') return '';
+      if (result.status === 'available') return t('updateAvailable', { version: String(result.version || '') });
+      if (result.status === 'current') return t('updateCurrent', { version: String(result.currentVersion || '') });
+      if (result.status === 'failed') return t('updateFailed');
+      if (result.status === 'unsupported') {
+        if (result.reason === 'linked') return t('updateUnsupportedLink');
+        if (result.reason === 'git') return t('updateUnsupportedGit');
+        return t('updateUnsupported');
+      }
+      return '';
+    }
+
     // P2.10: the help card renders above the filters; the grid lists the eleven
     // sections the contract requires, in order.
     function HelpPanel(props) {
-      const { t, onClose } = props;
+      const { t, onClose, updateState, onCheckUpdate } = props;
+      const checking = Boolean(updateState && updateState.checking);
+      const status = updateState && updateState.manual && updateState.result
+        ? updateStatusText(t, updateState.result)
+        : '';
       return h('section', {
         id: 'tb-help-panel',
         className: 'tb-help',
@@ -7196,6 +7270,28 @@ window.__ModuleLoader__.load({
             h('p', { key: 'body', className: 'tb-help-body' }, t(section[1])),
           ])
         ))),
+        h('div', { key: 'updates', className: 'tb-help-update' }, [
+          h('h3', { key: 'title', className: 'tb-help-section-title' }, t('updateHelpTitle')),
+          h('p', { key: 'body', className: 'tb-help-body' }, t('updateHelpBody')),
+          h('div', { key: 'actions', className: 'tb-update-help-row' }, [
+            h('button', {
+              key: 'check',
+              type: 'button',
+              className: 'tb-btn tb-btn-ghost tb-btn-sm',
+              disabled: checking,
+              onClick: onCheckUpdate,
+            }, [
+              checking ? h(Spinner, { key: 'spinner' }) : null,
+              h('span', { key: 'label' }, checking ? t('updateChecking') : t('updateCheck')),
+            ]),
+            status !== '' ? h('span', {
+              key: 'status',
+              className: 'tb-update-status',
+              role: 'status',
+              'aria-live': 'polite',
+            }, status) : null,
+          ]),
+        ]),
       ]);
     }
 
@@ -7396,6 +7492,40 @@ window.__ModuleLoader__.load({
       // The backlog is one section on this page, not a separate destination.
       const [backlogOpen, setBacklogOpen] = React.useState(true);
       const [backlogTab, setBacklogTab] = React.useState('ideas');
+      const [updateState, setUpdateState] = React.useState({ checking: false, manual: false, result: null, needsManual: false });
+      const updateRequest = React.useRef(0);
+      const checkUpdate = React.useCallback((force, manual) => {
+        const request = ++updateRequest.current;
+        setUpdateState(previous => ({ ...previous, checking: true, manual: Boolean(manual) }));
+        let pending;
+        try {
+          pending = source.checkUpdate(Boolean(force));
+        } catch (error) {
+          pending = Promise.resolve({ status: 'failed' });
+        }
+        return Promise.resolve(pending).then((result) => {
+          if (request !== updateRequest.current) return;
+          setUpdateState({
+            checking: false,
+            manual: Boolean(manual),
+            result: result && typeof result === 'object' ? result : { status: 'failed' },
+            needsManual: false,
+          });
+        }, () => {
+          if (request !== updateRequest.current) return;
+          setUpdateState({ checking: false, manual: Boolean(manual), result: { status: 'failed' }, needsManual: false });
+        });
+      }, [source]);
+
+      React.useEffect(() => {
+        void checkUpdate(false, false);
+        const handleFocus = () => { void checkUpdate(false, false); };
+        window.addEventListener('focus', handleFocus);
+        return () => {
+          updateRequest.current += 1;
+          window.removeEventListener('focus', handleFocus);
+        };
+      }, [checkUpdate]);
 
       // P2.8: this document listener exists only while the help card is open,
       // and its cleanup runs on close and on unmount so it cannot leak.
@@ -7687,6 +7817,12 @@ window.__ModuleLoader__.load({
         ]));
       }
 
+      const updateAvailable = updateState.result && updateState.result.status === 'available'
+        && typeof updateState.result.packageName === 'string'
+        && typeof updateState.result.version === 'string'
+        ? updateState.result
+        : null;
+      const canOpenUpdate = updateAvailable !== null && !updateState.needsManual && source.canOpenPluginUpdate();
       let content;
       if (board.status === 'error') {
         content = h('div', { className: 'tb-empty' }, [
@@ -7742,7 +7878,31 @@ window.__ModuleLoader__.load({
             disabled: board.adding || board.uploadingFiles,
             inputRef: addRef,
           }),
-          showHelp ? h(HelpPanel, { key: 'help', t, onClose: () => setShowHelp(false) }) : null,
+          updateAvailable !== null ? h('div', {
+            key: 'update',
+            className: 'tb-update-bar',
+            role: 'status',
+            'aria-live': 'polite',
+          }, [
+            h('span', { key: 'text', className: 'tb-update-text' }, t('updateAvailable', { version: updateAvailable.version })),
+            canOpenUpdate ? h('button', {
+              key: 'review',
+              type: 'button',
+              className: 'tb-btn tb-btn-primary tb-btn-sm',
+              onClick: () => {
+                if (!source.openPluginUpdate(updateAvailable.packageName)) {
+                  setUpdateState(previous => ({ ...previous, needsManual: true }));
+                }
+              },
+            }, t('updateReview')) : h('span', { key: 'manual', className: 'tb-update-hint' }, t('updateManualPath')),
+          ]) : null,
+          showHelp ? h(HelpPanel, {
+            key: 'help',
+            t,
+            onClose: () => setShowHelp(false),
+            updateState,
+            onCheckUpdate: () => { void checkUpdate(true, true); },
+          }) : null,
           // P3.1: the mesh card is page-level and read-only, above the toolbar.
           board.showMesh ? h(MeshCard, {
             key: 'mesh',
@@ -8649,6 +8809,11 @@ a.tb-merge-pr:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);out
 .tb-continue-linked{font-size:10px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tb-continue-foot{display:flex;align-items:center;gap:8px;flex:none;padding-top:2px}
 .tb-continue-btn:hover:not(:disabled){color:var(--dsw-alias-brand-primary)}
+.tb-update-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;flex:none;padding:9px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.tb-update-text{font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.tb-update-hint,.tb-update-status{font-size:12px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+.tb-help-update{display:flex;flex-direction:column;gap:6px;min-width:0;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1)}
+.tb-update-help-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .tb-help{display:flex;flex-direction:column;gap:10px;flex:none;max-height:min(52vh,420px);overflow-y:auto;padding:12px 14px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
 .tb-help-head{display:flex;align-items:center;gap:8px;min-width:0}
 .tb-help-title{margin:0;font-size:13px;font-weight:600;line-height:1.35;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

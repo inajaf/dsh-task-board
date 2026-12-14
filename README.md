@@ -87,6 +87,12 @@ dsh plugin --profile desktop add ./dsh-task-board
 The package declares `dsh.bundle.patch`, so the plugin manager can install and enable it as a
 bundle. It is a Host + Web client plugin; no separate build step is required.
 
+## Updates
+
+A copy installed from npm can check for a newer compatible release from the Task Board toolbar: open **How to use → Updates** and choose **Check for updates**. The board also checks automatically when you open it or return focus to it, at most once every six hours per installed version. A newer release adds a **Review update** notice above the board.
+
+That action opens DSH's own **Plugins → Installed → Task Board** page. DSH checks compatibility and installs the version only after you confirm in its update flow; Task Board never installs code silently. If the native Plugins page is unavailable, open **Plugins → Installed → Task Board** yourself. Copies installed from a release tarball, a local checkout, or Git use their source workflow or DSH's Discover update instead.
+
 ## Use
 
 1. Open **Task board** in the left sidebar.
