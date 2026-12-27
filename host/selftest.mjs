@@ -52,6 +52,7 @@ import {
   parseIssueOutput,
   parseIssueState,
   parsePullList,
+  parsePullState,
   rollupCi,
 } from './github.js';
 import { createStateStore, resolveStatePath } from './persistence.js';
@@ -63,6 +64,7 @@ import {
   DEFAULT_WORKFLOW,
   DONE_BACKFILL_REASON,
   DONE_CLOSED_ON_GITHUB_REASON,
+  DONE_PR_MERGED_REASON,
   GUARD_RESULTS,
   LANES,
   MAX_ANALYSES,
@@ -91,6 +93,7 @@ import {
   addAnalysis,
   appendWorkLog,
   applyStatusChange,
+  closeTaskForMergedPullRequest,
   buildBacklog,
   buildMetrics,
   buildPromptSummary,
@@ -204,8 +207,9 @@ function makeGithub({
   setState = null,
   listPullRequests = null,
   getIssueState = null,
+  getPullRequestState = null,
 } = {}) {
-  const calls = { detect: [], create: [], setState: [], listPrs: [], issueState: [] };
+  const calls = { detect: [], create: [], setState: [], listPrs: [], issueState: [], pullState: [] };
   return {
     calls,
     async detect(path) {
@@ -231,6 +235,21 @@ function makeGithub({
       calls.issueState.push(input);
       if (getIssueState !== null) return getIssueState(input);
       return { state: 'OPEN' };
+    },
+    async getPullRequestState(input) {
+      calls.pullState.push(input);
+      if (getPullRequestState !== null) return getPullRequestState(input);
+      return {
+        state: 'OPEN',
+        mergedAt: null,
+        mergeCommit: '',
+        baseRefName: 'main',
+        headRefName: '',
+        title: '',
+        url: '',
+        authorLogin: '',
+        authorIsBot: false,
+      };
     },
   };
 }
@@ -4527,6 +4546,103 @@ test('github: PR list and issue state use gh argument arrays and cache per path'
   assert.equal(failureCalls, afterList + 1, 'a failed issue read is cached for the same window');
 });
 
+test('github: parsePullState and getPullRequestState read merged PR metadata and cache', async () => {
+  assert.deepEqual(
+    parsePullState(JSON.stringify({
+      state: 'merged',
+      mergedAt: '2026-12-17T13:21:24Z',
+      mergeCommit: { oid: '50E447186565B35B7FC48CB4555C890AD4574216' },
+      baseRefName: 'main',
+      headRefName: 'dependabot/go_modules/server/go-minor-patch-x',
+      title: 'chore(deps): bump the go-minor-patch group',
+      url: 'https://github.com/owner/repo/pull/484',
+      author: { login: 'app/dependabot', is_bot: true },
+    })),
+    {
+      state: 'MERGED',
+      mergedAt: '2026-12-17T13:21:24Z',
+      mergeCommit: '50e447186565b35b7fc48cb4555c890ad4574216',
+      baseRefName: 'main',
+      headRefName: 'dependabot/go_modules/server/go-minor-patch-x',
+      title: 'chore(deps): bump the go-minor-patch group',
+      url: 'https://github.com/owner/repo/pull/484',
+      authorLogin: 'app/dependabot',
+      authorIsBot: true,
+    },
+  );
+  assert.deepEqual(parsePullState('{"state":"OPEN"}'), {
+    state: 'OPEN',
+    mergedAt: null,
+    mergeCommit: '',
+    baseRefName: '',
+    headRefName: '',
+    title: '',
+    url: '',
+    authorLogin: '',
+    authorIsBot: false,
+  });
+  assert.throws(
+    () => parsePullState('not json'),
+    error => error instanceof GithubError && error.code === 'github_view_failed',
+  );
+  assert.throws(() => parsePullState('{"state":"DRAFT"}'), error => error.code === 'github_view_failed');
+
+  const calls = [];
+  let clock = 5_000;
+  const service = createGithubService({
+    now: () => clock,
+    runGit: async () => '',
+    run: async args => {
+      calls.push(args);
+      return JSON.stringify({
+        state: 'MERGED',
+        mergedAt: '2026-12-17T13:21:24Z',
+        mergeCommit: { oid: 'abcdef1234567890abcdef1234567890abcdef12' },
+        baseRefName: 'main',
+        headRefName: 'dependabot/go_modules/x',
+        title: 'chore(deps): bump x',
+        url: 'https://github.com/owner/repo/pull/5',
+        author: { login: 'app/dependabot', is_bot: true },
+      });
+    },
+  });
+  const view = await service.getPullRequestState({ projectPath: '/virtual/project', number: 5 });
+  assert.equal(view.state, 'MERGED');
+  assert.equal(view.mergeCommit, 'abcdef1234567890abcdef1234567890abcdef12');
+  assert.deepEqual(calls[0], [
+    'pr', 'view', '5', '--json', 'state,mergedAt,mergeCommit,baseRefName,headRefName,title,url,author',
+  ]);
+  await service.getPullRequestState({ projectPath: '/virtual/project', number: 5 });
+  assert.equal(calls.length, 1, 'the PR view is cached for 90 s per path#number');
+  clock += 91_000;
+  await service.getPullRequestState({ projectPath: '/virtual/project', number: 5 });
+  assert.equal(calls.length, 2, 'the PR view cache expires after 90 s');
+  await assert.rejects(
+    service.getPullRequestState({ projectPath: '/virtual/project', number: 'nope' }),
+    error => error.code === 'github_view_failed',
+  );
+  await assert.rejects(service.getPullRequestState({ number: 5 }), error => error.code === 'github_view_failed');
+
+  let failures = 0;
+  const failing = createGithubService({
+    now: () => 1,
+    runGit: async () => '',
+    run: async () => {
+      failures += 1;
+      throw new Error('gh offline');
+    },
+  });
+  await assert.rejects(
+    failing.getPullRequestState({ projectPath: '/virtual/project', number: 7 }),
+    error => error instanceof GithubError && error.code === 'github_view_failed',
+  );
+  await assert.rejects(
+    failing.getPullRequestState({ projectPath: '/virtual/project', number: 7 }),
+    error => error.code === 'github_view_failed',
+  );
+  assert.equal(failures, 1, 'a failed PR view is cached for the same window');
+});
+
 // ---------------------------------------------------------------------------
 // P0.2/P0.3 — board PR overview, auto CI task, issue reconciliation
 // ---------------------------------------------------------------------------
@@ -4790,6 +4906,98 @@ test('board: syncIssues reconciles closed→done and reopened→doing, cached an
   }
   await limitBoard.handleRpc('syncIssues', {});
   assert.equal(limitGithub.calls.issueState.length, 20, 'at most 20 issues are reconciled per call');
+});
+
+test('board: syncIssues auto-closes merged dependency-bump cards with the landed commit', async () => {
+  await withTempDir(async directory => {
+    const repo = await makeGitRepository(join(directory, 'merged-pr'));
+    const landed = (await runGit(repo, ['rev-parse', 'HEAD'])).trim();
+    await runGit(repo, ['update-ref', 'refs/remotes/origin/main', landed]);
+    await writeFile(join(repo, 'next.txt'), 'next\n', 'utf8');
+    await runGit(repo, ['add', '.']);
+    await runGit(repo, ['commit', '-qm', 'not landed', '--no-gpg-sign']);
+    const unlanded = (await runGit(repo, ['rev-parse', 'HEAD'])).trim();
+
+    const mergedInfo = (overrides = {}) => ({
+      state: 'MERGED',
+      mergedAt: '2026-12-17T13:21:24Z',
+      mergeCommit: landed,
+      baseRefName: 'main',
+      headRefName: 'dependabot/go_modules/server/go-minor-patch-19e67fb4f3',
+      title: 'chore(deps): bump the go-minor-patch group in /server with 2 updates',
+      url: 'https://github.com/owner/repo/pull/484',
+      authorLogin: 'app/dependabot',
+      authorIsBot: true,
+      ...overrides,
+    });
+    const byNumber = {
+      1: mergedInfo(),
+      2: mergedInfo({ headRefName: 'feat/human-fix', authorLogin: 'octocat', authorIsBot: false, title: 'Fix the flaky test' }),
+      3: mergedInfo({ baseRefName: 'release' }),
+      4: mergedInfo({ mergeCommit: unlanded }),
+      5: mergedInfo({ state: 'OPEN', mergedAt: null, mergeCommit: '' }),
+      6: mergedInfo({
+        title: 'chore(deps): bump the npm group',
+        authorLogin: 'renovate[bot]',
+        authorIsBot: true,
+        headRefName: 'renovate/npm-x',
+      }),
+    };
+    const github = makeGithub({
+      available: true,
+      getPullRequestState: ({ number }) => {
+        if (number === 7) throw new Error('pr view failed');
+        return byNumber[number] ?? mergedInfo({ state: 'CLOSED', mergedAt: null });
+      },
+    });
+    const state = createEmptyState();
+    state.settings.autoIssues = false;
+    setSettings(state, { verdictGate: true, guardGate: true });
+    const store = memoryStore(state);
+    const board = makeBoard({
+      store,
+      workspaces: [{ id: 'w1', title: 'Project A', path: repo }],
+      github,
+      now: () => LATER,
+    });
+    const createCiCard = number => createTask(store.state, {
+      title: `CI failed in PR #${number}`,
+      notes: 'https://github.com/owner/repo/pull/' + number,
+      priority: 'high',
+      source: 'ci',
+      sourceRef: `pr:owner/repo#${number}`,
+      projectId: 'w1',
+      projectTitle: 'Project A',
+    }, { now: LATER });
+    const hot = createCiCard(1);
+    const human = createCiCard(2);
+    const releaseBase = createCiCard(3);
+    const unlandedCard = createCiCard(4);
+    const openCard = createCiCard(5);
+    const renovate = createCiCard(6);
+    const failingPr = createCiCard(7);
+    const userCard = (await board.handleRpc('createTask', { title: 'Human task out of scope', projectId: 'w1' })).task;
+
+    assert.deepEqual(await board.handleRpc('syncIssues', {}), { changed: true });
+    const byId = id => store.state.tasks.find(task => task.id === id);
+    assert.equal(byId(hot.id).status, 'done');
+    assert.equal(byId(hot.id).commit, landed);
+    assert.equal(byId(hot.id).lastTest.result, 'pass');
+    assert.equal(byId(hot.id).lastTest.kind, 'automated');
+    assert.equal(byId(hot.id).doneOverride.reason, `${DONE_PR_MERGED_REASON}: PR #1`);
+    assert.equal(byId(hot.id).doneAt, LATER);
+    assert.equal(byId(renovate.id).status, 'done', 'a Renovate dependency bump closes too');
+    assert.equal(byId(human.id).status, 'todo', 'a human red-CI card is left alone');
+    assert.equal(byId(releaseBase.id).status, 'todo', 'a PR merged to another base branch is left alone');
+    assert.equal(byId(unlandedCard.id).status, 'todo', 'a merge commit not on origin/main is left alone');
+    assert.equal(byId(openCard.id).status, 'todo', 'an open PR is left alone');
+    assert.equal(byId(failingPr.id).status, 'todo', 'an unreadable PR skips silently');
+    assert.equal(byId(userCard.id).status, 'todo', 'a user task is out of scope');
+    assert.equal(github.calls.pullState.length, 7, 'only open auto-CI cards with a pr: sourceRef are read');
+    const saves = store.saves;
+    assert.deepEqual(await board.handleRpc('syncIssues', {}), { changed: false });
+    assert.equal(store.saves, saves, 'an already-closed card writes nothing');
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -9134,6 +9342,36 @@ test('state: a landed commit is validated, normalized and cleared on reopen', ()
   updateTask(board, 'done-work', { commit: 'abcdef2' }, { now: ISO });
   applyStatusChange(board, done, 'doing', { now: LATER });
   assert.equal(done.commit, null, 'reopening invalidates the previous completion\'s landing evidence');
+});
+
+test('state: closeTaskForMergedPullRequest links the commit and bypasses human gates', () => {
+  const state = createEmptyState();
+  setSettings(state, { verdictGate: true, guardGate: true });
+  const task = createTask(state, {
+    title: 'CI failed in PR #9',
+    source: 'ci',
+    sourceRef: 'pr:owner/repo#9',
+  }, { now: ISO });
+  assert.throws(
+    () => closeTaskForMergedPullRequest(state, task, { commit: 'xyz', now: LATER }),
+    error => error.code === 'invalid_commit',
+  );
+  const closed = closeTaskForMergedPullRequest(state, task, {
+    commit: 'ABCDEF1234567890ABCDEF1234567890ABCDEF12',
+    now: LATER,
+  });
+  assert.equal(closed.status, 'done');
+  assert.equal(closed.commit, 'abcdef1234567890abcdef1234567890abcdef12');
+  assert.equal(closed.lastTest.result, 'pass');
+  assert.equal(closed.lastTest.kind, 'automated');
+  assert.deepEqual(closed.doneOverride, { at: LATER, reason: DONE_PR_MERGED_REASON });
+  assert.equal(closed.doneAt, LATER);
+  const revision = state.revision;
+  assert.equal(
+    closeTaskForMergedPullRequest(state, closed, { commit: 'abcdef1234567890abcdef1234567890abcdef12', now: LATER }),
+    closed,
+  );
+  assert.equal(state.revision, revision, 'a done card is a no-op');
 });
 
 test('board: update accepts the landed commit and get_task exposes it', async () => {

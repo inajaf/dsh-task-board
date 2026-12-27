@@ -23,6 +23,7 @@ const AUTH_TTL_MS = 5 * 60_000;
 /** PR/CI reads run on the client's 12 s poll; a little staleness is cheaper than a gh call. */
 const PULL_LIST_TTL_MS = 60_000;
 const ISSUE_STATE_TTL_MS = 90_000;
+const PULL_STATE_TTL_MS = 90_000;
 const PULL_LIST_LIMIT = 30;
 const MAX_ISSUE_TITLE = 250;
 const MAX_ERROR_MESSAGE = 300;
@@ -117,6 +118,47 @@ export function parsePullList(stdout) {
     });
   }
   return list;
+}
+
+/**
+ * Parse `gh pr view <n> --json state,mergedAt,mergeCommit,baseRefName,headRefName,title,url,author`
+ * stdout into the small shape the merged-bot-card guard needs. Missing values
+ * become empty; an unknown state throws so the caller skips the card instead
+ * of guessing.
+ *
+ * @param {string} stdout raw JSON object printed by gh
+ * @returns {{state:'OPEN'|'CLOSED'|'MERGED', mergedAt:string|null, mergeCommit:string, baseRefName:string, headRefName:string, title:string, url:string, authorLogin:string, authorIsBot:boolean}}
+ * @throws {GithubError} `github_view_failed` for invalid JSON or an unknown state
+ */
+export function parsePullState(stdout) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(stdout ?? ''));
+  } catch {
+    throw new GithubError('github_view_failed', 'gh pr view returned invalid JSON');
+  }
+  if (!isRecord(parsed)) {
+    throw new GithubError('github_view_failed', 'gh pr view returned an invalid pull request');
+  }
+  const state = textOrEmpty(parsed.state).trim().toUpperCase();
+  if (state !== 'OPEN' && state !== 'CLOSED' && state !== 'MERGED') {
+    throw new GithubError('github_view_failed', 'gh pr view returned an unknown pull request state');
+  }
+  const author = isRecord(parsed.author) ? parsed.author : {};
+  const mergeCommit = isRecord(parsed.mergeCommit) ? textOrEmpty(parsed.mergeCommit.oid).trim().toLowerCase() : '';
+  return {
+    state,
+    mergedAt: typeof parsed.mergedAt === 'string' && parsed.mergedAt.trim() !== ''
+      ? parsed.mergedAt.trim()
+      : null,
+    mergeCommit,
+    baseRefName: textOrEmpty(parsed.baseRefName).trim(),
+    headRefName: textOrEmpty(parsed.headRefName).trim(),
+    title: textOrEmpty(parsed.title).trim(),
+    url: textOrEmpty(parsed.url).trim(),
+    authorLogin: textOrEmpty(author.login).trim(),
+    authorIsBot: author.is_bot === true,
+  };
 }
 
 /**
@@ -265,6 +307,7 @@ export function createGithubService({
   const detectCache = new Map();
   const pullListCache = new Map();
   const issueStateCache = new Map();
+  const pullStateCache = new Map();
   let authCache = null;
   let userCache = null;
 
@@ -459,5 +502,45 @@ export function createGithubService({
     return value;
   }
 
-  return { detect, createIssue, setIssueState, listPullRequests, getIssueState };
+  /**
+   * Current state and merge metadata of one GitHub pull request, cached for
+   * 90 s per path#number. A failure is a cached `GithubError('github_view_failed')`
+   * so the 12 s poll cannot spawn `gh` on every tick for one unreachable PR.
+   *
+   * @param {{projectPath?: string, number?: number}} input
+   * @returns {Promise<ReturnType<typeof parsePullState>>}
+   */
+  async function getPullRequestState({ projectPath, number } = {}, { signal } = {}) {
+    const pullNumber = typeof number === 'number' ? number : Number(number);
+    if (!Number.isInteger(pullNumber) || pullNumber <= 0) {
+      throw new GithubError('github_view_failed', 'Pull request number is invalid');
+    }
+    if (typeof projectPath !== 'string' || projectPath === '') {
+      throw new GithubError('github_view_failed', 'No project path is available for the GitHub pull request');
+    }
+    const key = `${projectPath}#${pullNumber}`;
+    const timestamp = now();
+    const cached = pullStateCache.get(key);
+    if (cached !== undefined && timestamp - cached.at < PULL_STATE_TTL_MS) {
+      if (cached.error !== undefined) throw cached.error;
+      return cached.value;
+    }
+    let value;
+    try {
+      value = parsePullState(await run(
+        ['pr', 'view', String(pullNumber), '--json', 'state,mergedAt,mergeCommit,baseRefName,headRefName,title,url,author'],
+        { cwd: projectPath, signal },
+      ));
+    } catch (error) {
+      const failure = error instanceof GithubError
+        ? error
+        : new GithubError('github_view_failed', shortMessage(error, 'gh pr view failed'));
+      pullStateCache.set(key, { at: now(), error: failure });
+      throw failure;
+    }
+    pullStateCache.set(key, { at: now(), value });
+    return value;
+  }
+
+  return { detect, createIssue, setIssueState, listPullRequests, getIssueState, getPullRequestState };
 }

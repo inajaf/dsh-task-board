@@ -105,6 +105,11 @@ export const DONE_BACKFILL_REASON = 'backfilled on creation';
  * transitions, so with a record gate on an unrecorded card stays open.
  */
 export const DONE_CLOSED_ON_GITHUB_REASON = 'closed on GitHub';
+/**
+ * Merge reconciliation for auto-created dependency-bump cards. The merged PR
+ * itself is the resolution, so the automated close is its own override reason.
+ */
+export const DONE_PR_MERGED_REASON = 'dependency-bump PR merged to main';
 export const MAX_SOURCE_REF = 300;
 export const MAX_SESSION_CONTEXT = 2800;
 export const MAX_PLAN = 6000;
@@ -1548,6 +1553,42 @@ export function applyStatusChange(state, task, status, options = {}) {
     task.status = next;
     task.doneOverride = null;
   }
+  task.updatedAt = now;
+  state.revision += 1;
+  return task;
+}
+
+/**
+ * Close an auto-created dependency-bump card whose PR merged to main and whose
+ * merge commit is on origin/main. This is deliberately a deterministic close,
+ * not the forced done path: like the done-backfill exception on creation, an
+ * automation-owned bot/bump card has no human author work to review, and
+ * requiring a test/DoD/verdict/guard record for it recreates the stale-card
+ * noise the guard removes. The landed commit is linked and the merge
+ * observation is recorded as an automated pass.
+ *
+ * @param {object} state the board state
+ * @param {object} task the task to close
+ * @param {{ commit?: string, reason?: string, now?: string }} [options]
+ */
+export function closeTaskForMergedPullRequest(state, task, options = {}) {
+  const now = options.now ?? new Date().toISOString();
+  const commit = validateCommit(options.commit);
+  if (commit === null) {
+    throw new BoardError('invalid_commit', 'A merged PR close requires the landed merge commit');
+  }
+  if (task.status === 'done') return task;
+  const reason = options.reason === undefined ? DONE_PR_MERGED_REASON : validateOverrideReason(options.reason);
+  task.commit = commit;
+  task.lastTest = {
+    at: now,
+    result: 'pass',
+    kind: 'automated',
+    note: `GitHub PR merged to main as ${commit.slice(0, 7)}`,
+  };
+  task.status = 'done';
+  task.doneOverride = { at: now, reason };
+  task.doneAt = now;
   task.updatedAt = now;
   state.revision += 1;
   return task;

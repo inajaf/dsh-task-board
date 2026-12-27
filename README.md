@@ -33,6 +33,7 @@ Coding agents are good at editing; they are less reliable at remembering what "d
 - **Voice-dictated details** — the Details field has a microphone for DSH speech-to-text; recognition preferences and provider preparation live in the existing Voice input plugin. If voice input is disabled or not ready, the microphone stays disabled and says why.
 - **Review and guard gates** — before done, the task chat must get an independent `record_verdict` and a lane `record_guard` when those gates are enabled.
 - **Verification record** — automated, manual or visual results with a note; the completion summary captures what changed and what remains risky.
+- **Merged bump PRs auto-close** — an auto-created CI card for a Dependabot/Renovate or dependency-bump PR links the landed merge commit (`task.commit`) and closes on the next GitHub reconcile once the PR has merged into `main` and the commit is on `origin/main`. Human red-CI cards stay open; unrelated base branches and unlanded commits are ignored.
 - **Worktrees** — a task chat for a Git project runs in its own worktree and `task/<id>` branch instead of touching your checkout.
 - **Agent Teams** — task chats can start with the shared team board enabled; teammates can work on independent slices.
 - **Computer Use after implementation** — the agent inspects the diff; if the change affects buttons, forms, menus, dialogs, navigation, sign-in/out or another in-app action, it drives the running build with Computer Use and records a `visual` test. A frontend lane alone is not a trigger.

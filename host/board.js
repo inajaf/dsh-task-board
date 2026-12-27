@@ -34,6 +34,7 @@ import {
   DEFAULT_LANE,
   DEFAULT_WORKFLOW,
   DONE_CLOSED_ON_GITHUB_REASON,
+  DONE_PR_MERGED_REASON,
   IMAGE_MEDIA_TYPES,
   INBOX_ID,
   INBOX_TITLE,
@@ -51,6 +52,7 @@ import {
   buildSessionContext,
   buildSnapshot,
   clampText,
+  closeTaskForMergedPullRequest,
   createTask,
   deleteTask,
   isRecord,
@@ -118,6 +120,10 @@ const CI_SOURCE_REF_PREFIX = 'pr:';
 const MAX_TASK_TITLE = 500;
 const ISSUE_SYNC_LIMIT = 20;
 const ISSUE_SYNC_CONCURRENCY = 5;
+// Merged dependency-bump PR reconciliation shares the issue-sync poll bound.
+const PR_SYNC_LIMIT = 20;
+const MERGE_COMMIT_PATTERN = /^[0-9a-f]{40}$/u;
+const PR_SOURCE_REF_PATTERN = /^pr:[^\s#]+#(\d+)$/u;
 // P1: the automated weekly PM digest. Seven days between runs, checked hourly;
 // the first activation only stamps the clock and never spends a model call.
 const DIGEST_PERIOD_MS = 7 * 24 * 60 * 60 * 1000;
@@ -304,6 +310,33 @@ function ciTaskNotes(pr) {
   const url = typeof pr.url === 'string' ? pr.url.trim() : '';
   const branch = typeof pr.headRefName === 'string' ? pr.headRefName.trim() : '';
   return clampText(`${url}\nBranch: ${branch}`, 4000);
+}
+
+/** Pull request number of an auto-created CI card's `pr:<slug>#<n>` sourceRef. */
+function parsePrSourceRef(sourceRef) {
+  if (typeof sourceRef !== 'string') return null;
+  const match = PR_SOURCE_REF_PATTERN.exec(sourceRef);
+  if (match === null) return null;
+  const number = Number(match[1]);
+  return Number.isInteger(number) && number > 0 ? number : null;
+}
+
+/**
+ * Whether a pull request is a dependency bump worth auto-closing once merged:
+ * a Dependabot/Renovate branch or author, or a conventional dependency-bump
+ * title. Deliberately narrow: a human's own red-CI card stays theirs even if
+ * the PR later merges.
+ */
+function isDependencyBumpPullRequest(pr) {
+  const head = normalizeMatchText(pr.headRefName);
+  const login = normalizeMatchText(pr.authorLogin);
+  const title = normalizeMatchText(pr.title);
+  if (head.startsWith('dependabot/') || head.startsWith('renovate/')) return true;
+  if (login.includes('dependabot') || login.includes('renovate')) return true;
+  if (/(?:^|\s)(?:chore|build|fix|ci|perf)\(deps(?:-dev)?\)\s*:/u.test(title)) return true;
+  if (/\b(?:bump|update)\b[\s\S]*\b(?:deps|dependencies|dependency)\b/u.test(title)) return true;
+  if (/\b(?:deps|dependencies|dependency)\b[\s\S]*\b(?:bump|update)\b/u.test(title)) return true;
+  return false;
 }
 
 function analysisMode(value, code = 'invalid_payload') {
@@ -2624,26 +2657,41 @@ export function createBoard({
   }
 
   /**
-   * Two-way issue reconciliation (DESIGN-V3-P0 §P0.3): GitHub is authoritative
-   * for the issue state, so a closed issue forces the task done (with the
-   * documented override reason); with a record gate on, the force is still
-   * refused while the card has no recorded review, and the batch logs it. A
-   * reopened issue moves a done task back to doing. The stored `issue.status` is left alone, and failures skip a task
-   * silently. Never creates or closes an issue here.
+   * Two-way GitHub reconciliation on the same 12 s poll:
+   *
+   * - Issue state (DESIGN-V3-P0 §P0.3): GitHub is authoritative for the issue
+   *   state, so a closed issue forces the task done (with the documented
+   *   override reason); with a record gate on, the force is still refused while
+   *   the card has no recorded review, and the batch logs it. A reopened issue
+   *   moves a done task back to doing. The stored `issue.status` is left alone,
+   *   and failures skip a task silently. Never creates or closes an issue here.
+   * - Merged dependency-bump PR cards: an auto-created `source: 'ci'` card
+   *   whose PR is MERGED into `main` and is a bot/dependency bump closes once
+   *   its merge commit is an ancestor of origin/main, linking that commit. A
+   *   human's red-CI card is left alone; failures skip silently.
    */
   async function syncIssuesRpc(signal) {
     const state = await ensureState();
     const eligible = [];
+    const prCandidates = [];
     for (const task of state.tasks) {
-      if (!isRecord(task.issue)) continue;
-      if (task.issue.status !== 'open' && task.issue.status !== 'closed') continue;
-      if (!Number.isInteger(task.issue.number) || task.issue.number <= 0) continue;
+      if (isRecord(task.issue)
+        && (task.issue.status === 'open' || task.issue.status === 'closed')
+        && Number.isInteger(task.issue.number) && task.issue.number > 0
+        && eligible.length < ISSUE_SYNC_LIMIT) {
+        const project = projectWithPath(state, task);
+        if (project !== null) {
+          eligible.push({ id: task.id, projectPath: project.path, number: task.issue.number });
+        }
+      }
+      if (task.status === 'done' || task.source !== 'ci') continue;
+      const pullNumber = parsePrSourceRef(task.sourceRef);
+      if (pullNumber === null || prCandidates.length >= PR_SYNC_LIMIT) continue;
       const project = projectWithPath(state, task);
       if (project === null) continue;
-      eligible.push({ id: task.id, projectPath: project.path, number: task.issue.number });
-      if (eligible.length >= ISSUE_SYNC_LIMIT) break;
+      prCandidates.push({ id: task.id, projectPath: project.path, number: pullNumber });
     }
-    if (eligible.length === 0) return { changed: false };
+    if (eligible.length === 0 && prCandidates.length === 0) return { changed: false };
 
     const before = state.revision;
     const summarized = [];
@@ -2682,6 +2730,46 @@ export function createBoard({
           }
         } catch (error) {
           log(`task-board: cannot reconcile task ${result.id} with GitHub: ${error?.message ?? String(error)}`);
+        }
+      }
+    }
+    for (let start = 0; start < prCandidates.length; start += ISSUE_SYNC_CONCURRENCY) {
+      const chunk = prCandidates.slice(start, start + ISSUE_SYNC_CONCURRENCY);
+      const observed = await Promise.all(chunk.map(async entry => {
+        try {
+          const info = await githubService.getPullRequestState({
+            projectPath: entry.projectPath,
+            number: entry.number,
+          }, { signal });
+          return { id: entry.id, projectPath: entry.projectPath, number: entry.number, info };
+        } catch {
+          // An unreadable PR (no gh, no auth, gone repo) skips this task.
+          return null;
+        }
+      }));
+      for (const result of observed) {
+        if (result === null) continue;
+        const current = findTaskOrNull(state, result.id);
+        if (current === null || current.status === 'done') continue;
+        const info = result.info;
+        if (!isDependencyBumpPullRequest(info)) continue;
+        if (info.state !== 'MERGED' || info.mergedAt === null || info.baseRefName !== 'main') continue;
+        if (!MERGE_COMMIT_PATTERN.test(info.mergeCommit)) continue;
+        let reachability;
+        try {
+          reachability = await readCommitReachability(result.projectPath, [info.mergeCommit], { signal });
+        } catch {
+          continue;
+        }
+        if (!reachability.reachable.includes(info.mergeCommit)) continue;
+        try {
+          closeTaskForMergedPullRequest(state, current, {
+            commit: info.mergeCommit,
+            reason: `${DONE_PR_MERGED_REASON}: PR #${result.number}`,
+            now: nowIso(),
+          });
+        } catch (error) {
+          log(`task-board: cannot close merged PR task ${result.id}: ${error?.message ?? String(error)}`);
         }
       }
     }
