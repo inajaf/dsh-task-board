@@ -15,7 +15,7 @@ import { createUpdateChecker, readPackageName } from './host/update-check.js';
 
 export const name = 'task-board';
 
-export const inject = ['tools', 'connection', 'connection.authentication', 'systemPrompt', 'llm', 'agentDefaultModel', 'workspaceRegistry', 'webServer', 'sessionController', 'agents', 'agentTeams', 'workingDirectory', 'sessionQuery', 'timer'];
+export const inject = ['tools', 'connection', 'systemPrompt', 'llm', 'agentDefaultModel', 'workspaceRegistry', 'webServer', 'sessionController', 'agents', 'agentTeams', 'workingDirectory', 'sessionQuery'];
 
 /** How often the host checks whether the weekly PM digest is due. */
 const DIGEST_CHECK_INTERVAL_MS = 60 * 60 * 1000;
@@ -233,16 +233,16 @@ export function apply(ctx) {
   }
 
   /**
-   * Start the hourly timer as an owned effect. The timer service is injected
-   * (`ctx.timer`, DESIGN-V3-P1 §P1.5); a plain interval is the fallback so a
-   * profile without the timer row still runs the digest, and either way the
-   * disposer is returned to Cordis. A registration failure is logged, never
-   * thrown into plugin activation.
+   * Start the hourly timer as an owned effect. DSH 0.4 moved the optional
+   * timer service to `std:timer`; older profiles may still expose `timer`.
+   * Resolve either without making activation wait for it, and keep a plain
+   * interval as the fallback so the digest always runs.
    */
   function startDigestTimer(callback, delay) {
     let timerService = null;
     try {
-      timerService = ctx.timer ?? (typeof ctx.get === 'function' ? ctx.get('timer') : null);
+      if (typeof ctx.get === 'function') timerService = ctx.get('std:timer') ?? ctx.get('timer') ?? null;
+      if (timerService === null) timerService = ctx.std?.timer ?? null;
     } catch {
       timerService = null;
     }

@@ -57,9 +57,10 @@ function readBody(req) {
 /**
  * Accept or reject one raw HTTP request through either Connection generation.
  *
- * DSH <=0.2 exposed `requestRejection(req)`; DSH 0.3 exposes `admit(facts)`
- * returning `{ peer }` or `{ rejection }`. The latter also performs credential
- * verification, which is what the route needs before reading the body.
+ * DSH <=0.2 exposed `requestRejection(req)`; DSH 0.3 exposed `admit(facts)`
+ * returning `{ peer }` or `{ rejection }`. DSH 0.4 admits registered routes in
+ * WebServer and hands the admitted Peer to the handler, so this legacy fence
+ * is only consulted when that Peer is absent.
  *
  * @param {object} connection Host Connection service.
  * @param {object} req Node HTTP request.
@@ -107,21 +108,27 @@ export function createRpcRoute({ connection, handleRpc, handleUpload, log }) {
   return {
     kind: 'prefix',
     path,
-    handler: async (req, res) => {
+    // DSH 0.4+ requires a live Peer before invoking this handler. Older
+    // WebServer versions ignore the field and invoke it without a Peer, so
+    // the explicit legacy fence below keeps the same protection there.
+    auth: 'required',
+    handler: async (req, res, peer) => {
       // Same fence as the shipped /api route: Host/Origin checks plus the
       // signed browser cookie. A local browser page passes; anything else is
       // refused before a byte of the body is read.
-      let rejection;
-      try {
-        rejection = connectionRejection(connection, req);
-      } catch (error) {
-        log?.(`task-board: admission failed: ${String(error)}`);
-        writeText(res, 500, 'admission failure');
-        return;
-      }
-      if (rejection === 401 || rejection === 403) {
-        writeText(res, rejection, rejection === 401 ? 'unauthorized' : 'forbidden');
-        return;
+      if (peer === undefined) {
+        let rejection;
+        try {
+          rejection = connectionRejection(connection, req);
+        } catch (error) {
+          log?.(`task-board: admission failed: ${String(error)}`);
+          writeText(res, 500, 'admission failure');
+          return;
+        }
+        if (rejection === 401 || rejection === 403) {
+          writeText(res, rejection, rejection === 401 ? 'unauthorized' : 'forbidden');
+          return;
+        }
       }
 
       if (req.method !== 'POST') {

@@ -55,6 +55,7 @@ import {
   rollupCi,
 } from './github.js';
 import { createStateStore, resolveStatePath } from './persistence.js';
+import { createRpcRoute } from './rpc.js';
 import {
   BoardError,
   DEFAULT_LANE,
@@ -9436,6 +9437,63 @@ test('board: checkUpdate validates its payload and keeps failures inside the RPC
   assert.deepEqual(await makeBoard().handleRpc('checkUpdate', {}), { status: 'unsupported', reason: 'no_manager' });
   const failing = makeBoard({ checkUpdates: async () => { throw new Error('boom'); } });
   assert.deepEqual(await failing.handleRpc('checkUpdate', {}), { status: 'failed' });
+});
+
+function fakeRpcResponse() {
+  return {
+    statusCode: null,
+    headers: null,
+    body: '',
+    destroyed: false,
+    writableEnded: false,
+    on() { return this; },
+    writeHead(statusCode, headers) { this.statusCode = statusCode; this.headers = headers; return this; },
+    end(chunk) { if (chunk !== undefined) this.body += String(chunk); this.writableEnded = true; return this; },
+  };
+}
+
+test('rpc: DSH 0.4 admitted Peer reaches the handler without the removed legacy fence', async () => {
+  const calls = [];
+  const route = createRpcRoute({
+    connection: { admit() { throw new Error('legacy fence must not be called with an admitted Peer'); } },
+    handleRpc: async (endpoint, payload) => { calls.push({ endpoint, payload }); return { version: 1 }; },
+  });
+  assert.equal(route.auth, 'required');
+  const req = new PassThrough();
+  req.method = 'POST';
+  req.url = '/task-board/snapshot';
+  req.headers = { host: '127.0.0.1', 'content-type': 'application/json' };
+  req.destroyed = false;
+  const res = fakeRpcResponse();
+  const pending = route.handler(req, res, { id: 'browser-peer' });
+  req.end(JSON.stringify({ type: 'client-request', rpcId: 'r1', method: 'snapshot', payload: {} }));
+  await pending;
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(calls, [{ endpoint: 'snapshot', payload: {} }]);
+  assert.deepEqual(JSON.parse(res.body), {
+    type: 'server-response',
+    rpcId: 'r1',
+    result: { ok: true, value: { version: 1 } },
+  });
+});
+
+test('rpc: an older WebServer without a Peer still uses the legacy admission fence', async () => {
+  const facts = [];
+  const route = createRpcRoute({
+    connection: { admit(request) { facts.push(request); return { rejection: 401 }; } },
+    handleRpc: async () => { throw new Error('an unauthorized request must not reach the board'); },
+  });
+  const req = new PassThrough();
+  req.method = 'POST';
+  req.url = '/task-board/snapshot';
+  req.headers = { host: '127.0.0.1', 'content-type': 'application/json' };
+  req.destroyed = false;
+  const res = fakeRpcResponse();
+  await route.handler(req, res);
+  assert.equal(res.statusCode, 401);
+  assert.equal(res.body, 'unauthorized');
+  assert.equal(facts.length, 1);
+  assert.equal(facts[0].url, 'http://127.0.0.1/task-board/snapshot');
 });
 
 // ---------------------------------------------------------------------------

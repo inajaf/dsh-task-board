@@ -8,7 +8,7 @@ A project-aware task board in the DeepSeek Harness sidebar. It keeps the work vi
 
 This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
 
-**Category:** Workflow & Automation. **Compatible with:** DeepSeek Harness `>= 0.2.2-rc.5` (Web/Desktop profile); the Computer Use check follows the host's permissions. **License:** MIT.
+**Category:** Workflow & Automation. **Compatible with:** DeepSeek Harness `>= 0.3.0-rc.1`, including 0.4 (Web/Desktop profile); the Computer Use check follows the host's permissions. **License:** MIT.
 
 ## Why it exists
 
@@ -140,7 +140,7 @@ The **AI backlog** panel controls how many proposed ideas are kept for a project
 
 ## Requirements and limits
 
-- DeepSeek Harness `>= 0.2.2-rc.5` and a Web/Desktop profile.
+- DeepSeek Harness `>= 0.3.0-rc.1` (including 0.4) and a Web/Desktop profile.
 - Git is required only for the worktree feature; a plain directory project still works.
 - Voice-dictated Details uses the installed **Voice input** plugin and its configured speech provider; enable and prepare it in **Plugins**. Without it, the microphone is visible but disabled with the reason. Browser microphone permission is required. The built-in SenseVoice provider supports `auto`, Chinese, English, Cantonese, Japanese and Korean, **not Russian**; use a Russian-capable speech provider for Russian. The board asks for the interface language when the provider supports it, falls back to `auto` detection otherwise, and refuses CJK text for a non-CJK interface instead of inserting it.
 - The Agent Teams setting requires the Agent Teams capability in the profile.
