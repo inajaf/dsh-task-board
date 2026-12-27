@@ -322,10 +322,10 @@ function parsePrSourceRef(sourceRef) {
 }
 
 /**
- * Whether a pull request is a dependency bump worth auto-closing once merged:
- * a Dependabot/Renovate branch or author, or a conventional dependency-bump
- * title. Deliberately narrow: a human's own red-CI card stays theirs even if
- * the PR later merges.
+ * Whether a pull request is an automation dependency bump worth auto-closing
+ * once merged: a Dependabot/Renovate branch or author, or a bot-authored
+ * conventional dependency-bump title. Deliberately narrow: a human's own
+ * red-CI card stays theirs even if the PR later merges.
  */
 function isDependencyBumpPullRequest(pr) {
   const head = normalizeMatchText(pr.headRefName);
@@ -333,9 +333,10 @@ function isDependencyBumpPullRequest(pr) {
   const title = normalizeMatchText(pr.title);
   if (head.startsWith('dependabot/') || head.startsWith('renovate/')) return true;
   if (login.includes('dependabot') || login.includes('renovate')) return true;
-  if (/(?:^|\s)(?:chore|build|fix|ci|perf)\(deps(?:-dev)?\)\s*:/u.test(title)) return true;
-  if (/\b(?:bump|update)\b[\s\S]*\b(?:deps|dependencies|dependency)\b/u.test(title)) return true;
-  if (/\b(?:deps|dependencies|dependency)\b[\s\S]*\b(?:bump|update)\b/u.test(title)) return true;
+  // A title alone is not enough: a human's prose PR ("Fix dependency update
+  // checker") must keep its own card. Only bot-authored conventional bump
+  // titles qualify.
+  if (pr.authorIsBot === true && /^(?:chore|build|fix|ci|perf)\(deps(?:-dev)?\)\s*:/u.test(title)) return true;
   return false;
 }
 

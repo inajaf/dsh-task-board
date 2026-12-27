@@ -4942,6 +4942,20 @@ test('board: syncIssues auto-closes merged dependency-bump cards with the landed
         authorIsBot: true,
         headRefName: 'renovate/npm-x',
       }),
+      8: mergedInfo({ headRefName: 'feat/update-checker', authorLogin: 'octocat', authorIsBot: false, title: 'Fix dependency update checker' }),
+      9: mergedInfo({ headRefName: 'docs/deps', authorLogin: 'octocat', authorIsBot: false, title: 'Update README dependencies section' }),
+      10: mergedInfo({
+        title: 'chore(deps): bump the tools group',
+        authorLogin: 'github-actions[bot]',
+        authorIsBot: true,
+        headRefName: 'chore/deps',
+      }),
+      11: mergedInfo({
+        title: 'chore(deps): bump the tools group',
+        authorLogin: 'octocat',
+        authorIsBot: false,
+        headRefName: 'chore/manual-deps',
+      }),
     };
     const github = makeGithub({
       available: true,
@@ -4976,6 +4990,10 @@ test('board: syncIssues auto-closes merged dependency-bump cards with the landed
     const openCard = createCiCard(5);
     const renovate = createCiCard(6);
     const failingPr = createCiCard(7);
+    const humanProseUpdate = createCiCard(8);
+    const humanProseDeps = createCiCard(9);
+    const botConventional = createCiCard(10);
+    const humanConventional = createCiCard(11);
     const userCard = (await board.handleRpc('createTask', { title: 'Human task out of scope', projectId: 'w1' })).task;
 
     assert.deepEqual(await board.handleRpc('syncIssues', {}), { changed: true });
@@ -4987,13 +5005,17 @@ test('board: syncIssues auto-closes merged dependency-bump cards with the landed
     assert.equal(byId(hot.id).doneOverride.reason, `${DONE_PR_MERGED_REASON}: PR #1`);
     assert.equal(byId(hot.id).doneAt, LATER);
     assert.equal(byId(renovate.id).status, 'done', 'a Renovate dependency bump closes too');
+    assert.equal(byId(botConventional.id).status, 'done', 'a bot-authored conventional deps title closes');
     assert.equal(byId(human.id).status, 'todo', 'a human red-CI card is left alone');
+    assert.equal(byId(humanProseUpdate.id).status, 'todo', 'a human prose dependency-update title is left alone');
+    assert.equal(byId(humanProseDeps.id).status, 'todo', 'a human prose dependencies-update title is left alone');
+    assert.equal(byId(humanConventional.id).status, 'todo', 'a human chore(deps) title is not a bot bump');
     assert.equal(byId(releaseBase.id).status, 'todo', 'a PR merged to another base branch is left alone');
     assert.equal(byId(unlandedCard.id).status, 'todo', 'a merge commit not on origin/main is left alone');
     assert.equal(byId(openCard.id).status, 'todo', 'an open PR is left alone');
     assert.equal(byId(failingPr.id).status, 'todo', 'an unreadable PR skips silently');
     assert.equal(byId(userCard.id).status, 'todo', 'a user task is out of scope');
-    assert.equal(github.calls.pullState.length, 7, 'only open auto-CI cards with a pr: sourceRef are read');
+    assert.equal(github.calls.pullState.length, 11, 'only open auto-CI cards with a pr: sourceRef are read');
     const saves = store.saves;
     assert.deepEqual(await board.handleRpc('syncIssues', {}), { changed: false });
     assert.equal(store.saves, saves, 'an already-closed card writes nothing');
